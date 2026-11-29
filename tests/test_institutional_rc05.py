@@ -162,7 +162,8 @@ class InstitutionalCorrections(unittest.TestCase):
         self.register('Reusable')
         with m.connect() as c:
             before=c.execute("SELECT account_uuid FROM users WHERE nick='Reusable'").fetchone()[0]
-        rec.offline_reconcile(sqlite3.connect(m.DB))
+        with sqlite3.connect(m.DB) as candidate:
+            self.assertEqual(rec.offline_reconcile(candidate)[0],0)
         with m.connect() as c:
             after=c.execute("SELECT account_uuid FROM users WHERE nick='Reusable'").fetchone()[0]
         self.assertEqual(before,after)
