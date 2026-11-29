@@ -1,5 +1,5 @@
 import os, sqlite3, json, secrets, hashlib, hmac, time, re
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from fastapi import Request, Response
 from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException
@@ -51,9 +51,10 @@ def deletion_ledger():
     if not path or not os.path.isfile(path):
         raise RuntimeError('Durable deletion ledger unavailable; reconciliation required')
     # Never silently create an empty ledger after restoring a backup.
-    with sqlite3.connect('file:'+Path(path).resolve().as_posix()+'?mode=rw',uri=True,timeout=10) as ledger:
-        ledger.execute('CREATE TABLE IF NOT EXISTS tombstones (fingerprint TEXT PRIMARY KEY, created INTEGER NOT NULL)')
-        yield ledger
+    with closing(sqlite3.connect('file:'+Path(path).resolve().as_posix()+'?mode=rw',uri=True,timeout=10)) as ledger:
+        with ledger:
+            ledger.execute('CREATE TABLE IF NOT EXISTS tombstones (fingerprint TEXT PRIMARY KEY, created INTEGER NOT NULL)')
+            yield ledger
 
 def scrub_deleted_account(c, uid, nick):
     # Do not keep full private bets inside historical audit JSON.
@@ -79,6 +80,8 @@ def scrub_deleted_account(c, uid, nick):
 def reconcile_deleted_accounts(c):
     # No ledger configured: legacy DB remains readable, but definitive purge is blocked.
     if not os.getenv('DELETION_LEDGER_PATH'):
+        if os.getenv('DELETION_LEDGER_REQUIRED')=='1':
+            raise RuntimeError('Deletion ledger is mandatory for this deployment')
         return 0
     with deletion_ledger() as ledger:
         tombstones={r[0] for r in ledger.execute('SELECT fingerprint FROM tombstones')}
