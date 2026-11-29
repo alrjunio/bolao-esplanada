@@ -233,7 +233,8 @@ async function adminRefresh(){
    }catch(err){statusLine('realReviewMessage',err.message)}};
    by('realRefreshCustom').onclick=loadCustom;
    by('realRefreshReview').onclick=loadReview;
-   await Promise.all([loadCustom(),loadReview()]);
+   // Optional lookups must never delay registration of the official-results handler.
+   void Promise.allSettled([loadCustom(),loadReview()]);
   }
   const state=admin.state||{},rows=state.official||[];
   if(by('bloqueios')){
@@ -295,17 +296,36 @@ async function adminRefresh(){
    };
 
    by('officialAdd').onclick=async()=>{
+    const button=by('officialAdd'), message=by('officialMessage');
+    if(button.disabled)return;
     const name=by('officialName').value.trim();
     if(!name){statusLine('officialMessage','Informe a pasta ministerial.');return}
     if(!by('officialConfirmed').checked){statusLine('officialMessage','Confirme a conferência da fonte oficial antes de salvar.');return}
     const entry={n:name,a:by('officialAction').value,origin:by('officialOrigin').value.trim(),person:by('officialPerson').value.trim(),party:by('officialParty').value,status:by('officialStatus').value,source:by('officialSource').value.trim(),structureConfirmed:true};
     const target=editingIndex;
-    if(rows.some((r,i)=>i!==target&&norm(r.n)===norm(name))){statusLine('officialMessage','Esta pasta já está na lista oficial.');return}
-    if(target!==null&&rows[target]?.publishedKey){statusLine('officialMessage','O resultado publicado não pode ser alterado por este formulário.');return}
-    const updated=rows.slice();
-    if(target===null)updated.push(entry);else updated[target]={...rows[target],...entry};
-    try{await send('/api/state',{revision:admin.revision,state:{...(admin.state||{}),official:updated}},'PUT');await adminRefresh()}
-    catch(err){statusLine('officialMessage',err.message)}
+    button.disabled=true;
+    statusLine('officialMessage','Salvando registro oficial...');
+    try{
+     const latest=await api('/api/state');
+     if(!latest.state)throw Error('Inicialize a competição antes de cadastrar resultados.');
+     const currentRows=latest.state.official||[];
+     if(target!==null && (!rows[target] || norm(currentRows[target]?.n)!==norm(rows[target].n))){
+       throw Error('A lista oficial mudou. Recarregue e confira o registro antes de editar.');
+     }
+     if(currentRows.some((r,i)=>i!==target&&norm(r.n)===norm(name))){
+       throw Error('Esta pasta já está na lista oficial.');
+     }
+     if(target!==null && currentRows[target]?.publishedKey){
+       throw Error('Este resultado já foi publicado e não pode ser editado neste formulário.');
+     }
+     const updated=currentRows.slice();
+     if(target===null)updated.push(entry);else updated[target]={...currentRows[target],...entry};
+     await send('/api/state',{revision:latest.revision,state:{...latest.state,official:updated}},'PUT');
+     statusLine('officialMessage','Registro oficial salvo.');
+     await adminRefresh();
+    }catch(err){
+     if(message.isConnected)message.textContent='Falha ao salvar: '+err.message;
+    }finally{if(button.isConnected)button.disabled=false}
    };
    by('resultados').onclick=async e=>{
     const edit=e.target.closest('.realEditOfficial');
