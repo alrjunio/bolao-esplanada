@@ -26,6 +26,14 @@ class FrontendIntegration(unittest.TestCase):
             response=self.client.get(path)
             self.assertEqual(response.status_code,200,path)
             self.assertIn(needle,response.text)
+    def test_live_shell_has_real_adapter_not_prototype_simulators(self):
+        r=self.client.get('/v3')
+        self.assertEqual(r.status_code,200)
+        html=r.text
+        self.assertIn('/v3-assets/js/v3-integration.js',html)
+        for script in ('predictions.js','radar.js','admin.js','comparison.js','simulator.js'):
+            self.assertNotIn('/v3-assets/js/'+script,html)
+
     def test_legacy_homepage_untouched(self):
         r=self.client.get('/')
         self.assertEqual(r.status_code,200)
