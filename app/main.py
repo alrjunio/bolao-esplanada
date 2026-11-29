@@ -83,6 +83,8 @@ def reconcile_deleted_accounts(c):
         if os.getenv('DELETION_LEDGER_REQUIRED')=='1':
             raise RuntimeError('Deletion ledger is mandatory for this deployment')
         return 0
+    if len(os.getenv('DELETION_LEDGER_KEY',''))<32:
+        raise RuntimeError('Deletion ledger key unavailable; refusing service')
     with deletion_ledger() as ledger:
         tombstones={r[0] for r in ledger.execute('SELECT fingerprint FROM tombstones')}
     matched=0
