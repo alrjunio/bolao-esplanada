@@ -112,6 +112,13 @@ class InstitutionalCorrections(unittest.TestCase):
         self.register('KeepUser')
         doomed=self.uid('OldUser')
         with m.connect() as c:
+            original=dict(reference=['Educação'],
+                          official=[dict(n='Educação',person='Ana',source='DOU')],
+                          published=[dict(n='Educação',person='Ana',source='DOU')],
+                          radar=[dict(ministry='Educação',person='Ana',
+                                      source='Editorial',confidence=40)],
+                          players=[])
+            c.execute('INSERT INTO game VALUES(1,0,?)',(json.dumps(original),))
             c.execute('INSERT INTO sessions VALUES(?,?,?)',('historic-session',doomed,9999999999))
             c.execute('INSERT INTO sessions VALUES(?,?,?)',('admin-session',0,9999999999))
         snapshot=self.snapshot()
@@ -127,7 +134,11 @@ class InstitutionalCorrections(unittest.TestCase):
             self.assertEqual(c.execute('SELECT count(*) FROM sessions').fetchone()[0],0)
             self.assertEqual(c.execute('PRAGMA integrity_check').fetchone()[0],'ok')
             self.assertEqual(c.execute('SELECT applied_seq FROM reconciliation_state').fetchone()[0],4)
-        self.assertEqual(self.restore_candidate(snapshot),(2,4))
+            state=json.loads(c.execute('SELECT state FROM game WHERE id=1').fetchone()[0])
+            self.assertEqual(state['published'],original['published'])
+            self.assertEqual(state['radar'],original['radar'])
+        with sqlite3.connect(m.DB) as already_reconciled:
+            self.assertEqual(rec.offline_reconcile(already_reconciled),(0,4))
 
     def test_04_password_rotation_blocks_prior_credentials(self):
         self.register('RotatedUser')
