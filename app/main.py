@@ -141,6 +141,17 @@ def write(update:Update):
         c.execute('BEGIN IMMEDIATE'); rev,old=game(c)
         if rev!=update.revision: raise HTTPException(409,'Recarregue a página')
         state=update.state
+        # HOM-DEF-002: only an explicit valid admin write initializes the competition.
+        if old is None:
+            reference=state.get('reference')
+            if (not isinstance(reference,list) or not 1<=len(reference)<=200
+                    or any(not isinstance(name,str) or not name.strip()
+                           or len(name)>300 for name in reference)
+                    or len({norm(name) for name in reference})!=len(reference)
+                    or state.get('official') not in (None,[])
+                    or state.get('published') not in (None,[])
+                    or state.get('locked') or state.get('final')):
+                raise HTTPException(422,'Configure primeiro uma lista válida de ministérios, sem resultados ou bloqueios')
         if old and old.get('final'):
             raise HTTPException(409,'Apuração finalizada')
         if old and old.get('locked') and not state.get('locked'): raise HTTPException(409,'Rodada encerrada não pode ser reaberta')
@@ -160,13 +171,15 @@ def own(uid=Depends(session)):
     if uid==0: raise HTTPException(403,'Use administração')
     with connect() as c:
         _,g=game(c); g=g or {}; nick,rev,draft,bet=c.execute('SELECT nick,revision,draft,bet FROM users WHERE id=?',(uid,)).fetchone()
-        return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'), 'locked':g.get('locked',False),'lockedPastas':g.get('lockedPastas',[]),'extrasLocked':g.get('extrasLocked',False),'draft':json.loads(draft) if draft else None,'bet':json.loads(bet) if bet else None}}
+        return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'), 'locked':g.get('locked',False),'lockedPastas':g.get('lockedPastas',[]),'extrasLocked':g.get('extrasLocked',False),'draft':json.loads(draft) if draft else None,'bet':json.loads(bet) if bet else None,'initialized':bool(g.get('reference'))}}
 
 @app.put('/api/own')
 def save_own(update:Update,uid=Depends(session)):
     if uid==0: raise HTTPException(403,'Use administração')
     with connect() as c:
         c.execute('BEGIN IMMEDIATE'); _,g=game(c)
+        if not g or not g.get('reference'):
+            raise HTTPException(409,'Competição ainda não configurada pelo administrador')
         if g and (g.get('locked') or g.get('final')): raise HTTPException(409,'Rodada encerrada')
         nick,rev,old_d,old_b=c.execute('SELECT nick,revision,draft,bet FROM users WHERE id=?',(uid,)).fetchone()
         if rev!=update.revision: raise HTTPException(409,'Recarregue a página')
