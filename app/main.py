@@ -444,3 +444,15 @@ def edit_radar(body:dict):
         c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
                   (revision+1,json.dumps(g,ensure_ascii=False)))
     return {'revision':revision+1,'entries':entries}
+
+# GER-052-A: isolated modular frontend, without replacing the RC-04 homepage.
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+_V3_UI_ROOT = Path(__file__).parent / "v3frontend"
+app.mount("/v3-assets", StaticFiles(directory=str(_V3_UI_ROOT / "static")), name="v3-assets")
+_v3_ui = Jinja2Templates(directory=str(_V3_UI_ROOT / "templates"))
+
+@app.get("/v3")
+def v3_frontend(request: Request):
+    return _v3_ui.TemplateResponse(request, "base.html", {"asset_prefix": "/v3-assets"})
