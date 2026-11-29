@@ -169,10 +169,48 @@ async function adminRefresh(){
    by('realLock').onclick=async()=>{const name=by('realLockName').value.trim();if(!name)return;try{await send('/api/lock-pasta',{revision:admin.revision,names:[name]});await adminRefresh()}catch(e){statusLine('realLockMessage',e.message)}};
   }
   if(by('resultados')){
-   by('resultados').innerHTML='<h1>Resultados oficiais</h1><div class="card form"><h3>Adicionar pasta à conferência</h3><label>Pasta<input id="officialName"></label><label>Titular<input id="officialPerson"></label><label>Partido'+select(['',...party],'','id="officialParty"')+'</label><label>Situação'+select(['','Permanece','Novo titular'],'','id="officialStatus"')+'</label><label>Fonte oficial<input id="officialSource"></label><label><input id="officialConfirmed" type="checkbox"> Confirmo a conferência da fonte oficial</label><button id="officialAdd">Salvar registro oficial</button><p id="officialMessage" role="status"></p></div>'+
-    '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p><button class="realPublish" data-index="'+i+'">Publicar resultado</button></div>').join('')+'</div>';
-   by('officialAdd').onclick=async()=>{const name=by('officialName').value.trim();if(!name)return;if(!by('officialConfirmed').checked){statusLine('officialMessage','Confirme a conferência da fonte oficial antes de salvar.');return}const rec={n:name,a:'Manter',origin:'',person:by('officialPerson').value,party:by('officialParty').value,status:by('officialStatus').value,source:by('officialSource').value,structureConfirmed:true};try{const newState=Object.assign({},admin.state,{official:[...rows,rec]});await send('/api/state',{revision:admin.revision,state:newState},'PUT');await adminRefresh()}catch(e){statusLine('officialMessage',e.message)}};
-   by('resultados').onclick=async e=>{const b=e.target.closest('.realPublish');if(!b)return;if(!confirm('Publicar resultado em fonte oficial?'))return;try{await send('/api/publish',{revision:admin.revision,index:Number(b.dataset.index)});await adminRefresh();await loadRanking()}catch(error){statusLine('officialMessage',error.message)}};
+   let editingIndex=null;
+   const structural=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
+   by('resultados').innerHTML='<h1>Resultados oficiais</h1><div class="card form"><h3 id="officialFormTitle">Adicionar pasta à conferência</h3><label>Pasta<input id="officialName"></label><label>Ação '+select(structural,'Manter','id="officialAction"')+'</label><label>Pasta de origem ou relacionada<input id="officialOrigin"></label><label>Titular<input id="officialPerson"></label><label>Partido'+select(['',...party],'','id="officialParty"')+'</label><label>Situação'+select(['','Permanece','Novo titular'],'','id="officialStatus"')+'</label><label>Fonte oficial<input id="officialSource"></label><label><input id="officialConfirmed" type="checkbox"> Confirmo a conferência da fonte oficial</label><button id="officialAdd" type="button">Salvar registro oficial</button> <button id="officialCancel" type="button">Limpar</button><p id="officialMessage" role="status"></p></div>'+
+    '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p>'+(r.publishedKey?'<small>Resultado já publicado</small>':'<button class="realEditOfficial" type="button" data-index="'+i+'">Editar</button> <button class="realPublish" type="button" data-index="'+i+'">Publicar resultado</button>')+'</div>').join('')+'</div>';
+   const clearOfficial=()=>{editingIndex=null;['officialName','officialOrigin','officialPerson','officialSource'].forEach(id=>by(id).value='');by('officialAction').value='Manter';by('officialParty').value='';by('officialStatus').value='';by('officialConfirmed').checked=false;by('officialFormTitle').textContent='Adicionar pasta à conferência';};
+   by('officialCancel').onclick=clearOfficial;
+   by('officialAdd').onclick=async()=>{
+    const name=by('officialName').value.trim();
+    if(!name){statusLine('officialMessage','Informe a pasta ministerial.');return}
+    if(!by('officialConfirmed').checked){statusLine('officialMessage','Confirme a conferência da fonte oficial antes de salvar.');return}
+    const entry={n:name,a:by('officialAction').value,origin:by('officialOrigin').value.trim(),person:by('officialPerson').value.trim(),party:by('officialParty').value,status:by('officialStatus').value,source:by('officialSource').value.trim(),structureConfirmed:true};
+    const target=editingIndex;
+    if(rows.some((r,i)=>i!==target&&norm(r.n)===norm(name))){statusLine('officialMessage','Esta pasta já está na lista oficial.');return}
+    if(target!==null&&rows[target]?.publishedKey){statusLine('officialMessage','O resultado publicado não pode ser alterado por este formulário.');return}
+    const updated=rows.slice();
+    if(target===null)updated.push(entry);else updated[target]={...rows[target],...entry};
+    try{await send('/api/state',{revision:admin.revision,state:{...(admin.state||{}),official:updated}},'PUT');await adminRefresh()}
+    catch(err){statusLine('officialMessage',err.message)}
+   };
+   by('resultados').onclick=async e=>{
+    const edit=e.target.closest('.realEditOfficial');
+    if(edit){
+     const index=Number(edit.dataset.index),item=rows[index];
+     if(!item||item.publishedKey)return;
+     editingIndex=index;
+     by('officialName').value=item.n||'';
+     by('officialAction').value=item.a||'Manter';
+     by('officialOrigin').value=item.origin||'';
+     by('officialPerson').value=item.person||'';
+     by('officialParty').value=item.party||'';
+     by('officialStatus').value=item.status||'';
+     by('officialSource').value=item.source||'';
+     by('officialConfirmed').checked=false;
+     by('officialFormTitle').textContent='Editar pasta na conferência';
+     return;
+    }
+    const publish=e.target.closest('.realPublish');
+    if(!publish)return;
+    if(!confirm('Publicar resultado após conferir a fonte oficial?'))return;
+    try{await send('/api/publish',{revision:admin.revision,index:Number(publish.dataset.index)});await adminRefresh();await loadRanking()}
+    catch(error){statusLine('officialMessage',error.message)}
+   };
   }
   if(by('editorial')){
    by('editorial').innerHTML='<h1>Radar editorial</h1><div class="card form"><label>Ministério<input id="radarMinistryReal"></label><label>Nome<input id="radarPersonReal"></label><label>Fonte<input id="radarSourceReal"></label><label>Índice editorial (0–100)<input id="radarConfidenceReal" type="number" min="0" max="100"></label><button id="radarPublishReal">Adicionar</button><p id="radarEditorialMsg" role="status"></p></div><div id="radarAdminRows"></div>';
