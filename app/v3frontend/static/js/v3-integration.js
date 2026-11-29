@@ -31,6 +31,7 @@ async function api(path,opt){
 }
 const send=(path,payload,method='POST')=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
 let role='anonymous',own=null,admin=null,rank=null,radar=null;
+window.__v3AllowScreen=id=>allowed.has(id)&&!(['admin','resultados','bloqueios','editorial'].includes(id)&&role!=='admin')&&!(id==='palpites'&&role==='admin')&&(role!=='anonymous'||['inicio','painel','regras','radar','confirmacoes'].includes(id));
 function select(options,val,attrs){return '<select '+(attrs||'')+'>'+options.map(v=>'<option value="'+esc(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(v||'Selecione')+'</option>').join('')+'</select>'}
 function goSafe(screen){if(typeof go==='function')go(screen);else location.hash=screen}
 function gate(){
