@@ -43,7 +43,13 @@ def main():
     head,pending,_=rec.inspect()
     if operation=='verify':
         if pending: raise RuntimeError('RC05_UNRESOLVED_INTENTS')
-        print('RC05_JOURNAL_VERIFIED seq=%d'%(head,))
+        with open_db() as db:
+            try:
+                applied=db.execute('SELECT applied_seq FROM reconciliation_state WHERE id=1').fetchone()[0]
+            except (sqlite3.OperationalError,TypeError):
+                raise RuntimeError('RC05_WATERMARK_NOT_INITIALIZED')
+            if applied!=head: raise RuntimeError('RC05_WATERMARK_MISMATCH')
+        print('RC05_JOURNAL_VERIFIED seq=%d watermark=%d'%(head,applied))
         return
     if os.getenv('RC05_MAINTENANCE')!='1':
         raise RuntimeError('RC05_MAINTENANCE_REQUIRED')
