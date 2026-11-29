@@ -8,7 +8,15 @@ const statusLine=(id,msg)=>{const n=by(id);if(n)n.textContent=msg};
 const party=['AGIR','AVANTE','CIDADANIA','DC','DEMOCRATA','MDB','MISSÃO','MOBILIZA','NOVO','PCB','PCdoB','PCO','PDT','PL','PODE','PP','PRD','PRTB','PSB','PSD','PSDB','PSOL','PSTU','PT','PV','REDE','REPUBLICANOS','SOLIDARIEDADE','UNIÃO','UP','Sem filiação partidária'];
 const fallback=['Agricultura e Pecuária','Cidades','Ciência, Tecnologia e Inovação','Comunicações','Cultura','Defesa','Desenvolvimento Agrário e Agricultura Familiar','Desenvolvimento e Assistência Social, Família e Combate à Fome','Desenvolvimento, Indústria, Comércio e Serviços','Direitos Humanos e da Cidadania','Educação','Empreendedorismo, Microempresa e Empresa de Pequeno Porte','Esporte','Fazenda','Gestão e Inovação em Serviços Públicos','Igualdade Racial','Integração e Desenvolvimento Regional','Justiça e Segurança Pública','Meio Ambiente e Mudança do Clima','Minas e Energia','Mulheres','Pesca e Aquicultura','Planejamento e Orçamento','Portos e Aeroportos','Povos Indígenas','Previdência Social','Relações Exteriores','Saúde','Trabalho e Emprego','Transportes'];
 const allowed=new Set(['inicio','painel','palpites','ranking','radar','confirmacoes','regras','admin','resultados','bloqueios','editorial','outros']);
-document.addEventListener('click',e=>{const a=e.target.closest('[data-go]');if(a&&!allowed.has(a.dataset.go)){e.stopImmediatePropagation();e.preventDefault();}},true);
+document.addEventListener('click',e=>{
+ const a=e.target.closest('[data-go]');
+ if(!a)return;
+ const route=a.dataset.go;
+ if(!allowed.has(route)||(['admin','resultados','bloqueios','editorial'].includes(route)&&role!=='admin')){
+  e.stopImmediatePropagation();e.preventDefault();return;
+ }
+ if(route==='outros'&&by('outros'))return;
+},true);
 document.querySelectorAll('[data-go]').forEach(n=>{if(!allowed.has(n.dataset.go))n.style.display='none'});
 document.querySelectorAll('.demo,.navfoot').forEach(n=>{n.style.display='none'});
 const landing=by('inicio');
@@ -75,15 +83,19 @@ async function loadRadar(){
 function currentBets(){
  const s=own.state,source=s.draft||s.bet||{};
  const rows=(source.rows||[]).map(cleanRow);
+ const canonical=(s.bet&&s.bet.rows)||[];
+ const existing=new Set(rows.map(r=>norm(r.n)));
+ for(const r of canonical)if(!existing.has(norm(r.n)))rows.push(cleanRow(r));
  const present=new Set(rows.map(r=>norm(r.n)));
  const frozen=new Set((s.lockedPastas||[]).map(norm));
  const seed=(s.reference&&s.reference.length?s.reference:fallback);
- for(const name of seed)if(!present.has(norm(name))&&!frozen.has(norm(name)))rows.push(cleanRow({n:name}));
+ for(const name of seed)if(!rows.some(r=>norm(r.n)===norm(name))&&!frozen.has(norm(name)))rows.push(cleanRow({n:name}));
  return {nick:s.nick||'',total:source.total||40,rows,extras:Object.assign({},source.extras||{})};
 }
 function renderPredictions(){
  if(!own||!by('palpites'))return;
  const source=currentBets(),s=own.state,frozen=new Set((s.lockedPastas||[]).map(norm));
+ const activeBet=s.bet||null;
  const n=by('palpites');const actions=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
  n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Temporada 2027</small></div><button id="realSave">Salvar rascunho</button></div>'+
  '<div class="card"><p>Salve rascunhos ou registre seu palpite. O bloqueio de cada pasta é validado pelo servidor.</p>'+
@@ -97,11 +109,12 @@ function renderPredictions(){
  })}
  function collect(){
   const rows=rowInputs().filter(r=>r.n.trim());
+  const seen=new Set();for(const row of rows){const key=norm(row.n);if(seen.has(key))throw Error('Não repita ministérios.');seen.add(key)}
   const extras={};document.querySelectorAll('.realExtra').forEach(el=>{if(el.value.trim()!=='')extras[el.dataset.extra]=Number(el.value)});
   return {nick:s.nick,total:Number(by('realTotal').value||40),rows,extras};
  }
  async function persist(bet){
-  try{const state=collect();const r=await send('/api/own',{revision:own.revision,state:{draft:state,bet:bet?state:s.bet||null}},'PUT');own.revision=r.revision;own.state.draft=state;if(bet)own.state.bet=state;statusLine('realStatus',bet?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.')}catch(e){statusLine('realStatus',e.message)}
+  try{const state=collect();const r=await send('/api/own',{revision:own.revision,state:{draft:state,bet:bet?state:activeBet}},'PUT');own.revision=r.revision;own.state.draft=state;if(bet)own.state.bet=state;statusLine('realStatus',bet?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.')}catch(e){statusLine('realStatus',e.message)}
  }
  by('realSave').onclick=()=>persist(false);
  by('realBet').onclick=()=>persist(true);
