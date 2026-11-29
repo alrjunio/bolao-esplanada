@@ -284,6 +284,49 @@ class LaunchFrontendAPI(unittest.TestCase):
             "state":{"draft":provisional,"bet":None}})
         self.assertEqual(new_save.status_code,200,new_save.text)
 
+    def test_official_save_publish_and_ranking_updates_through_http(self):
+        """Regression for HOM-DEF-003: real state write, publish and score update."""
+        self.register()
+        self.initialize_competition(["Educação"])
+        row={"n":"Educação","a":"Manter","origin":"",
+             "person":"Pessoa Confirmada","party":"PT","status":"Novo titular"}
+        bet={"nick":"IntegrationTest","total":1,"rows":[row],"extras":{}}
+        participant=self.client.get("/api/own").json()
+        placed=self.client.put("/api/own",json={
+            "revision":participant["revision"],"state":{"draft":bet,"bet":bet}})
+        self.assertEqual(placed.status_code,200,placed.text)
+        before=self.client.get("/api/ranking")
+        self.assertEqual(before.status_code,200,before.text)
+        self.assertEqual(before.json()["ranking"][0]["pts"],0)
+
+        operator=TestClient(m.app)
+        try:
+            login=operator.post("/api/login",json={
+                "nick":"local-test-admin","password":"local-admin-password-only"})
+            self.assertEqual(login.status_code,200,login.text)
+            current=operator.get("/api/state").json()
+            official={"n":"Educação","a":"Manter","origin":"",
+                      "person":"Pessoa Confirmada","party":"PT",
+                      "status":"Novo titular","source":"DOU sintético",
+                      "structureConfirmed":True}
+            updated={**current["state"],"official":[official]}
+            saved=operator.put("/api/state",json={
+                "revision":current["revision"],"state":updated})
+            self.assertEqual(saved.status_code,200,saved.text)
+            persisted=operator.get("/api/state").json()
+            self.assertEqual(persisted["revision"],saved.json()["revision"])
+            self.assertEqual(persisted["state"]["official"][0]["source"],"DOU sintético")
+            publish=operator.post("/api/publish",json={
+                "revision":persisted["revision"],"index":0})
+            self.assertEqual(publish.status_code,200,publish.text)
+            self.assertEqual(publish.json()["state"]["published"][0]["n"],"Educação")
+            after=self.client.get("/api/ranking")
+            self.assertEqual(after.status_code,200,after.text)
+            self.assertGreater(after.json()["ranking"][0]["pts"],0)
+            self.assertEqual(after.json()["published"][0]["person"],"Pessoa Confirmada")
+        finally:
+            operator.close()
+
     def test_modular_ui_and_adapter_assets(self):
         html=self.client.get("/v3")
         self.assertEqual(html.status_code,200,html.text)
