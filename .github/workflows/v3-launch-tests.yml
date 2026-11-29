@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - release/v3.0-launch
+      - fix/rc05-institutional
   pull_request:
     branches:
       - main
