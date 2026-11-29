@@ -84,6 +84,7 @@ def known_enrollments(db,key):
 
 def read_events(db,key):
     records=db.execute('SELECT seq,txid,account_uuid,action,phase,ts,version,previous,signature FROM events ORDER BY seq').fetchall()
+    known_enrollments(db,key)
     previous='0'*64
     for position,(seq,txid,uid,action,phase,ts,version,prev,digest) in enumerate(records,1):
         if seq!=position or version!=VERSION or action not in ACTIONS or phase not in PHASES or not uid or prev!=previous:
@@ -174,9 +175,13 @@ def scrub(c,uid,account_uuid,nick):
         try: payload=json.loads(detail or '{}')
         except (ValueError,TypeError): continue
         if not isinstance(payload,dict): continue
-        if payload.get('account_uuid')==account_uuid or (
-                payload.get('uid')==uid and action=='bet_update') or (
-                payload.get('id')==uid and action.startswith('participant_')):
+        tagged=payload.get('account_uuid')
+        # Old rows lack UUID. Never let reused numeric IDs contaminate
+        # audit events carrying a DIFFERENT account identity.
+        belongs=(tagged==account_uuid) if tagged else (
+            (payload.get('uid')==uid and action=='bet_update') or
+            (payload.get('id')==uid and action.startswith('participant_')))
+        if belongs:
             c.execute('DELETE FROM audit WHERE id=?',(aid,))
     row=c.execute('SELECT state FROM game WHERE id=1').fetchone()
     if row:
