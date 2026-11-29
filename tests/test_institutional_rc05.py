@@ -188,6 +188,31 @@ class InstitutionalCorrections(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 rec.offline_reconcile(db)
 
+    def test_09_signed_legacy_identity_mapping_on_old_snapshot(self):
+        # The initial migration is explicit and only affects the authoritative
+        # current database. The snapshot predates account_uuid enrollment.
+        os.environ['DELETION_LEDGER_REQUIRED']='0'
+        try:
+            with m.connect() as c:
+                salt='11'*16
+                c.execute('INSERT INTO users(nick,salt,password,status) VALUES(?,?,?,?)',
+                          ('LegacyA',salt,m.digest('example-valid-password',salt),'active'))
+        finally:
+            os.environ['DELETION_LEDGER_REQUIRED']='1'
+        legacy_snapshot=self.snapshot()
+        with sqlite3.connect(m.DB) as c:
+            self.assertEqual(rec.enroll_legacy(c),1)
+        with m.connect() as c:
+            uid=c.execute("SELECT id FROM users WHERE nick='LegacyA'").fetchone()[0]
+            stable_id=c.execute('SELECT account_uuid FROM users WHERE id=?',(uid,)).fetchone()[0]
+        self.assertEqual(len(stable_id),32)
+        m.manage(uid,{'action':'delete'})
+        m.manage(uid,{'action':'purge','confirm':'EXCLUIR'})
+        replayed,head=self.restore_candidate(legacy_snapshot)
+        self.assertEqual((replayed,head),(2,4))
+        with m.connect() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM users').fetchone()[0],0)
+
     def test_09_missing_required_ledger_blocks_access(self):
         self.ledger.unlink()
         with self.assertRaises(RuntimeError):
