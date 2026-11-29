@@ -28,6 +28,8 @@ def connect():
     c.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, uid INTEGER, expires INTEGER)")
     if 'status' not in {r[1] for r in c.execute('PRAGMA table_info(users)')}:
         c.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+    if 'age_confirmed_at' not in {r[1] for r in c.execute('PRAGMA table_info(users)')}:
+        c.execute('ALTER TABLE users ADD COLUMN age_confirmed_at INTEGER')
     c.execute('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts INTEGER, action TEXT, detail TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, count INTEGER, since INTEGER)')
     c.commit()
@@ -156,7 +158,7 @@ def register(body:Login,response:Response,request:Request):
     if not 2<=len(nick)<=60 or not 10<=len(body.password)<=128 or nick.casefold()==os.getenv('ADMIN_USER','admin').casefold(): raise HTTPException(422,'Apelido ou senha inválidos (mínimo 10 caracteres de senha)')
     salt=secrets.token_hex(16)
     with connect() as c:
-        try: uid=c.execute('INSERT INTO users(nick,salt,password) VALUES(?,?,?)',(nick,salt,digest(body.password,salt))).lastrowid
+        try: uid=c.execute('INSERT INTO users(nick,salt,password,age_confirmed_at) VALUES(?,?,?,?)',(nick,salt,digest(body.password,salt),int(time.time()))).lastrowid
         except sqlite3.IntegrityError: raise HTTPException(409,'Apelido em uso')
     cookie(response,uid); return {'role':'participant'}
 
