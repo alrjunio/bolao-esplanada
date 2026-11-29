@@ -33,6 +33,7 @@ def connect():
         c.execute('ALTER TABLE users ADD COLUMN age_confirmed_at INTEGER')
     c.execute('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts INTEGER, action TEXT, detail TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, count INTEGER, since INTEGER)')
+    rec.schema(c)
     c.commit()
     try:
         if os.getenv('DELETION_LEDGER_REQUIRED')=='1':
