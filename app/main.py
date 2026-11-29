@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from .scoring import score, norm
 PARTIES = ['AGIR', 'AVANTE', 'CIDADANIA', 'DC', 'DEMOCRATA', 'MDB', 'MISSÃO', 'MOBILIZA', 'NOVO', 'PCB', 'PCdoB', 'PCO', 'PDT', 'PL', 'PODE', 'PP', 'PRD', 'PRTB', 'PSB', 'PSD', 'PSDB', 'PSOL', 'PSTU', 'PT', 'PV', 'REDE', 'REPUBLICANOS', 'SOLIDARIEDADE', 'UNIÃO', 'UP', 'Sem filiação partidária']
 
@@ -45,6 +45,7 @@ def deletion_fingerprint(salt, password):
         raise RuntimeError('Ledger secret or legacy account credentials unavailable')
     return hmac.new(secret.encode(), (str(salt)+':'+str(password)).encode(), hashlib.sha256).hexdigest()
 
+@contextmanager
 def deletion_ledger():
     path=os.getenv('DELETION_LEDGER_PATH','')
     if not path or not os.path.isfile(path):
@@ -79,7 +80,7 @@ def reconcile_deleted_accounts(c):
     # No ledger configured: legacy DB remains readable, but definitive purge is blocked.
     if not os.getenv('DELETION_LEDGER_PATH'):
         return 0
-    with next(deletion_ledger()) as ledger:
+    with deletion_ledger() as ledger:
         tombstones={r[0] for r in ledger.execute('SELECT fingerprint FROM tombstones')}
     matched=0
     for uid,nick,salt,password in c.execute('SELECT id,nick,salt,password FROM users').fetchall():
@@ -115,7 +116,7 @@ class Login(BaseModel):
     nick:str
     password:str
     invite:str=''
-    ageConfirmed:bool=False
+    ageConfirmed:StrictBool=False
 
 def cookie(response,uid):
     token=secrets.token_urlsafe(32)
@@ -284,7 +285,7 @@ def manage(uid:int,body:dict):
             fingerprint=deletion_fingerprint(record[1],record[2])
             # Persist tombstone before committing deletion: after a crash,
             # reconciliation removes the account on the next database access.
-            with next(deletion_ledger()) as ledger:
+            with deletion_ledger() as ledger:
                 ledger.execute('INSERT OR IGNORE INTO tombstones VALUES(?,?)',(fingerprint,int(time.time())))
             scrub_deleted_account(c,uid,record[0])
         elif action=='password':
