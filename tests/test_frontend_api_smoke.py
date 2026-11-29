@@ -138,6 +138,43 @@ class LaunchFrontendAPI(unittest.TestCase):
         finally:
             administrator.close()
 
+    def test_partial_lock_keeps_registered_bet_while_editing_draft(self):
+        self.register()
+        row_a={"n":"Educação","a":"Manter","origin":"","person":"Pessoa A",
+               "party":"PT","status":"Novo titular"}
+        row_b={"n":"Saúde","a":"Manter","origin":"","person":"Pessoa B",
+               "party":"MDB","status":"Permanece"}
+        original={"nick":"IntegrationTest","total":2,"rows":[row_a,row_b],"extras":{}}
+        rev=self.client.get("/api/own").json()["revision"]
+        self.assertEqual(self.client.put("/api/own",json={"revision":rev,
+                         "state":{"draft":original,"bet":original}}).status_code,200)
+        administrator=TestClient(m.app)
+        try:
+            self.assertEqual(administrator.post("/api/login",json={
+                "nick":"local-test-admin","password":"local-admin-password-only"}).status_code,200)
+            current=administrator.get("/api/state").json()
+            base={**(current.get("state") or {}),"reference":["Educação","Saúde"],
+                  "official":[],"locked":False,"final":False}
+            set_game=administrator.put("/api/state",json={
+                "revision":current["revision"],"state":base})
+            self.assertEqual(set_game.status_code,200,set_game.text)
+            lock=administrator.post("/api/lock-pasta",json={
+                "revision":set_game.json()["revision"],"names":["Educação"]})
+            self.assertEqual(lock.status_code,200,lock.text)
+        finally:
+            administrator.close()
+        updated=self.client.get("/api/own").json()
+        changed={**row_b,"person":"Pessoa C"}
+        draft={"nick":"IntegrationTest","total":2,"rows":[row_a,changed],"extras":{}}
+        saved=self.client.put("/api/own",json={
+            "revision":updated["revision"],"state":{
+                "draft":draft,"bet":updated["state"]["bet"]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        after=self.client.get("/api/own").json()["state"]
+        self.assertEqual(after["draft"]["rows"][1]["person"],"Pessoa C")
+        self.assertEqual(after["bet"]["rows"][1]["person"],"Pessoa B")
+        self.assertEqual(after["draft"]["rows"][0]["person"],"Pessoa A")
+
     def test_modular_ui_and_adapter_assets(self):
         html=self.client.get("/v3")
         self.assertEqual(html.status_code,200,html.text)
