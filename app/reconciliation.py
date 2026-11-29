@@ -119,7 +119,7 @@ def watermark(c):
     return row[0]
 
 def healthy(c):
-    schema(c)
+    # Read-only check: never leave a transaction open before caller BEGIN IMMEDIATE.
     head,pending,_=inspect()
     if pending or watermark(c)!=head:
         raise RuntimeError('RC05_RECONCILIATION_REQUIRED')
