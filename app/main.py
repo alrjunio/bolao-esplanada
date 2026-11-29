@@ -56,6 +56,7 @@ def deletion_ledger():
     with closing(sqlite3.connect('file:'+Path(path).resolve().as_posix()+'?mode=rw',uri=True,timeout=10)) as ledger:
         with ledger:
             ledger.execute('CREATE TABLE IF NOT EXISTS tombstones (fingerprint TEXT PRIMARY KEY, created INTEGER NOT NULL)')
+            ledger.execute('CREATE TABLE IF NOT EXISTS credential_lineage (prior TEXT PRIMARY KEY, successor TEXT NOT NULL)')
             yield ledger
 
 def scrub_deleted_account(c, uid, nick):
@@ -293,12 +294,24 @@ def manage(uid:int,body:dict):
             # Persist tombstone before committing deletion: after a crash,
             # reconciliation removes the account on the next database access.
             with deletion_ledger() as ledger:
-                ledger.execute('INSERT OR IGNORE INTO tombstones VALUES(?,?)',(fingerprint,int(time.time())))
+                lineage=ledger.execute('SELECT prior,successor FROM credential_lineage').fetchall()
+                predecessors={fingerprint}
+                for _ in range(len(lineage)):
+                    predecessors.update(prior for prior,successor in lineage if successor in predecessors)
+                ledger.executemany('INSERT OR IGNORE INTO tombstones VALUES(?,?)',
+                                   [(value,int(time.time())) for value in predecessors])
+                ledger.execute('DELETE FROM credential_lineage WHERE prior IN ('+','.join('?' for _ in predecessors)+') OR successor IN ('+','.join('?' for _ in predecessors)+')',tuple(predecessors)*2)
             scrub_deleted_account(c,uid,record[0])
         elif action=='password':
             pw=body.get('password','')
             if not isinstance(pw,str) or not 10<=len(pw)<=128: raise HTTPException(422,'Senha de 10 a 128 caracteres')
-            salt=secrets.token_hex(16);c.execute('UPDATE users SET salt=?,password=? WHERE id=?',(salt,digest(pw,salt),uid))
+            old=c.execute('SELECT salt,password FROM users WHERE id=?',(uid,)).fetchone()
+            prior=deletion_fingerprint(old[0],old[1])
+            salt=secrets.token_hex(16);new_password=digest(pw,salt)
+            successor=deletion_fingerprint(salt,new_password)
+            with deletion_ledger() as ledger:
+                ledger.execute('INSERT OR REPLACE INTO credential_lineage(prior,successor) VALUES(?,?)',(prior,successor))
+            c.execute('UPDATE users SET salt=?,password=? WHERE id=?',(salt,new_password,uid))
         else: raise HTTPException(422,'Ação inválida')
         c.execute('DELETE FROM sessions WHERE uid=?',(uid,))
         if action=='purge':
