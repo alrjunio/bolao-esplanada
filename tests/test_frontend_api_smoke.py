@@ -38,6 +38,23 @@ class LaunchFrontendAPI(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         return self.client
 
+    def initialize_competition(self, reference=None):
+        """Explicit administrative setup required before participants submit bets."""
+        admin=TestClient(m.app)
+        try:
+            response=admin.post("/api/login",json={
+                "nick":"local-test-admin","password":"local-admin-password-only"})
+            self.assertEqual(response.status_code,200,response.text)
+            current=admin.get("/api/state").json()
+            state={"reference":reference or ["Educação","Saúde"],"official":[],
+                   "locked":False,"final":False,"total":40,"extras":{}}
+            created=admin.put("/api/state",json={
+                "revision":current["revision"],"state":state})
+            self.assertEqual(created.status_code,200,created.text)
+            return created.json()["revision"]
+        finally:
+            admin.close()
+
     def test_registration_login_logout_and_age_requirement(self):
         blocked=self.client.post("/api/register",json={
             "nick":"Minor","password":"local-test-password-123",
@@ -53,6 +70,7 @@ class LaunchFrontendAPI(unittest.TestCase):
 
     def test_draft_and_bet_persist_across_reads(self):
         self.register()
+        self.initialize_competition(["Educação"])
         state=self.client.get("/api/own").json()
         revision=state["revision"]
         row={"n":"Educação","a":"Manter","origin":"","person":"Teste",
@@ -103,6 +121,7 @@ class LaunchFrontendAPI(unittest.TestCase):
 
     def test_custom_ministries_and_name_review_reach_real_admin_apis(self):
         self.register()
+        self.initialize_competition(["Educação"])
         bet={"nick":"IntegrationTest","total":2,"extras":{},"rows":[
             {"n":"Educação","a":"Manter","origin":"","person":"Mara",
              "party":"PT","status":"Novo titular"},
@@ -121,10 +140,10 @@ class LaunchFrontendAPI(unittest.TestCase):
             self.assertEqual(custom.status_code,200,custom.text)
             self.assertIn("Ministério Digital",[r["name"] for r in custom.json()])
             initial=administrator.get("/api/state").json()
-            g={"reference":["Educação"],"official":[{
+            g={**initial["state"],"official":[{
                 "n":"Educação","a":"Manter","origin":"","person":"Maria",
                 "party":"PT","status":"Novo titular","source":"DOU — exemplo",
-                "structureConfirmed":True}],"locked":False,"final":False}
+                "structureConfirmed":True}]}
             write=administrator.put("/api/state",json={"revision":initial["revision"],"state":g})
             self.assertEqual(write.status_code,200,write.text)
             pub=administrator.post("/api/publish",json={"revision":write.json()["revision"],"index":0})
@@ -140,6 +159,7 @@ class LaunchFrontendAPI(unittest.TestCase):
 
     def test_partial_lock_keeps_registered_bet_while_editing_draft(self):
         self.register()
+        self.initialize_competition(["Educação","Saúde"])
         row_a={"n":"Educação","a":"Manter","origin":"","person":"Pessoa A",
                "party":"PT","status":"Novo titular"}
         row_b={"n":"Saúde","a":"Manter","origin":"","person":"Pessoa B",
@@ -176,6 +196,7 @@ class LaunchFrontendAPI(unittest.TestCase):
         self.assertEqual(after["draft"]["rows"][0]["person"],"Pessoa A")
 
     def test_admin_publishes_extras_and_finalizes_existing_competition(self):
+        self.initialize_competition(["Educação"])
         administrator=TestClient(m.app)
         try:
             login=administrator.post("/api/login",json={
@@ -188,7 +209,7 @@ class LaunchFrontendAPI(unittest.TestCase):
                 "structureConfirmed":True}],"locked":False,"final":False,
                 "total":1,"extras":{"0":1}}
             saved=administrator.put("/api/state",json={
-                "revision":current["revision"],"state":state})
+                "revision":current["revision"],"state":{**current["state"],**state}})
             self.assertEqual(saved.status_code,200,saved.text)
             published=administrator.post("/api/publish",json={
                 "revision":saved.json()["revision"],"index":0})
