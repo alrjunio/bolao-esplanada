@@ -7,6 +7,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, StrictBool
 from .scoring import score, norm
+from . import reconciliation as rec
 PARTIES = ['AGIR', 'AVANTE', 'CIDADANIA', 'DC', 'DEMOCRATA', 'MDB', 'MISSÃO', 'MOBILIZA', 'NOVO', 'PCB', 'PCdoB', 'PCO', 'PDT', 'PL', 'PODE', 'PP', 'PRD', 'PRTB', 'PSB', 'PSD', 'PSDB', 'PSOL', 'PSTU', 'PT', 'PV', 'REDE', 'REPUBLICANOS', 'SOLIDARIEDADE', 'UNIÃO', 'UP', 'Sem filiação partidária']
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -34,68 +35,10 @@ def connect():
     c.execute('CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, count INTEGER, since INTEGER)')
     c.commit()
     try:
-        with c:
-            reconcile_deleted_accounts(c)
-            yield c
-    finally: c.close()
-
-# HOM-INS-001/003: deletion ledger lives OUTSIDE the restorable application SQLite.
-# A separate private volume and stable HMAC secret must be provisioned by CHAT 02.
-def deletion_fingerprint(salt, password):
-    secret=os.getenv('DELETION_LEDGER_KEY','')
-    if len(secret)<32 or not salt or not password:
-        raise RuntimeError('Ledger secret or legacy account credentials unavailable')
-    return hmac.new(secret.encode(), (str(salt)+':'+str(password)).encode(), hashlib.sha256).hexdigest()
-
-@contextmanager
-def deletion_ledger():
-    path=os.getenv('DELETION_LEDGER_PATH','')
-    if not path or not os.path.isfile(path):
-        raise RuntimeError('Durable deletion ledger unavailable; reconciliation required')
-    # Never silently create an empty ledger after restoring a backup.
-    with closing(sqlite3.connect('file:'+Path(path).resolve().as_posix()+'?mode=rw',uri=True,timeout=10)) as ledger:
-        with ledger:
-            ledger.execute('CREATE TABLE IF NOT EXISTS tombstones (fingerprint TEXT PRIMARY KEY, created INTEGER NOT NULL)')
-            ledger.execute('CREATE TABLE IF NOT EXISTS credential_lineage (prior TEXT PRIMARY KEY, successor TEXT NOT NULL)')
-            yield ledger
-
-def scrub_deleted_account(c, uid, nick):
-    # Do not keep full private bets inside historical audit JSON.
-    for audit_id,action,detail in c.execute('SELECT id,action,detail FROM audit').fetchall():
-        try: payload=json.loads(detail or '{}')
-        except (ValueError, TypeError): payload={}
-        if not isinstance(payload,dict): continue
-        belongs=(payload.get('uid')==uid or (payload.get('id')==uid and action.startswith('participant_')))
-        if belongs:
-            c.execute('DELETE FROM audit WHERE id=?',(audit_id,))
-    row=c.execute('SELECT state FROM game WHERE id=1').fetchone()
-    if row:
-        state=json.loads(row[0])
-        # Legacy pre-V3 entries carry nickname, not stable user ID.
-        players=state.get('players',[])
-        if isinstance(players,list):
-            state['players']=[p for p in players if not (isinstance(p,dict) and str(p.get('nick','')).casefold()==nick.casefold())]
-            if len(state['players'])!=len(players):
-                c.execute('UPDATE game SET state=?,revision=revision+1 WHERE id=1',(json.dumps(state,ensure_ascii=False),))
-    c.execute('DELETE FROM sessions WHERE uid=?',(uid,))
-    c.execute('DELETE FROM users WHERE id=?',(uid,))
-
-def reconcile_deleted_accounts(c):
-    # No ledger configured: legacy DB remains readable, but definitive purge is blocked.
-    if not os.getenv('DELETION_LEDGER_PATH'):
         if os.getenv('DELETION_LEDGER_REQUIRED')=='1':
-            raise RuntimeError('Deletion ledger is mandatory for this deployment')
-        return 0
-    if len(os.getenv('DELETION_LEDGER_KEY',''))<32:
-        raise RuntimeError('Deletion ledger key unavailable; refusing service')
-    with deletion_ledger() as ledger:
-        tombstones={r[0] for r in ledger.execute('SELECT fingerprint FROM tombstones')}
-    matched=0
-    for uid,nick,salt,password in c.execute('SELECT id,nick,salt,password FROM users').fetchall():
-        if salt and password and deletion_fingerprint(salt,password) in tombstones:
-            scrub_deleted_account(c,uid,nick)
-            matched+=1
-    return matched
+            rec.healthy(c)
+        with c: yield c
+    finally: c.close()
 
 class Update(BaseModel):
     revision: int
@@ -159,7 +102,7 @@ def register(body:Login,response:Response,request:Request):
     if not 2<=len(nick)<=60 or not 10<=len(body.password)<=128 or nick.casefold()==os.getenv('ADMIN_USER','admin').casefold(): raise HTTPException(422,'Apelido ou senha inválidos (mínimo 10 caracteres de senha)')
     salt=secrets.token_hex(16)
     with connect() as c:
-        try: uid=c.execute('INSERT INTO users(nick,salt,password,age_confirmed_at) VALUES(?,?,?,?)',(nick,salt,digest(body.password,salt),int(time.time()))).lastrowid
+        try: uid=c.execute('INSERT INTO users(nick,salt,password,age_confirmed_at,account_uuid) VALUES(?,?,?,?,?)',(nick,salt,digest(body.password,salt),int(time.time()),secrets.token_hex(16))).lastrowid
         except sqlite3.IntegrityError: raise HTTPException(409,'Apelido em uso')
     cookie(response,uid); return {'role':'participant'}
 
@@ -170,7 +113,7 @@ def login(body:Login,response:Response,request:Request):
     if body.nick==os.getenv('ADMIN_USER','admin') and os.getenv('ADMIN_PASSWORD') and secrets.compare_digest(body.password.encode(),os.environ['ADMIN_PASSWORD'].encode()): uid=0
     else:
         with connect() as c: row=c.execute("SELECT id,salt,password FROM users WHERE nick=? AND status='active'",(body.nick.strip(),)).fetchone()
-        if not row or not secrets.compare_digest(digest(body.password,row[1]),row[2]): raise HTTPException(401,'Credenciais inválidas')
+        if not row or not row[1] or not row[2] or not secrets.compare_digest(digest(body.password,row[1]),row[2]): raise HTTPException(401,'Credenciais inválidas')
         uid=row[0]
     cookie(response,uid); return {'role':'admin' if uid==0 else 'participant'}
 
@@ -240,7 +183,8 @@ def save_own(update:Update,uid=Depends(session)):
             def frozen_rows(x): return sorted([json.dumps(r,sort_keys=True) for r in x.get('rows',[]) if norm(r.get('n')) in frozen])
             if frozen_rows(new)!=frozen_rows(prior): raise HTTPException(409,'Pasta bloqueada: recarregue e preserve os palpites existentes')
             if g.get('extrasLocked') and (new.get('extras',{})!=prior.get('extras',{}) or str(new.get('total',40))!=str(prior.get('total',40))): raise HTTPException(409,'Palpites extras e total bloqueados')
-        audit(c,'bet_update',{'uid':uid,'previous':json.loads(old_b) if old_b else None,'bet':bet})
+        identity=c.execute('SELECT account_uuid FROM users WHERE id=?',(uid,)).fetchone()[0]
+        audit(c,'bet_update',{'uid':uid,'account_uuid':identity,'previous':json.loads(old_b) if old_b else None,'bet':bet})
         raw=json.dumps([d,bet],ensure_ascii=False,allow_nan=False)
         if len(raw.encode())>200000: raise HTTPException(413,'Aposta muito grande')
         if not c.execute("SELECT 1 FROM users WHERE id=? AND status='active'",(uid,)).fetchone(): raise HTTPException(403,'Conta indisponível')
@@ -281,42 +225,41 @@ def users():
 
 @app.post('/api/users/{uid}',dependencies=[Depends(admin)])
 def manage(uid:int,body:dict):
-    action=body.get('action'); mapping={'delete':'deleted','suspend':'suspended','activate':'active'}
+    action=body.get('action')
+    allowed={'delete':'deleted','suspend':'suspended','activate':'active'}
+    if action not in (*allowed,'purge','password'):
+        raise HTTPException(422,'Ação inválida')
+    if action=='purge' and body.get('confirm')!='EXCLUIR':
+        raise HTTPException(409,'Exclusão definitiva exige confirmação')
+    pw=body.get('password')
+    if action=='password' and (not isinstance(pw,str) or not 10<=len(pw)<=128):
+        raise HTTPException(422,'Senha de 10 a 128 caracteres')
+    intent=None
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        if not c.execute('SELECT 1 FROM users WHERE id=?',(uid,)).fetchone(): raise HTTPException(404,'Conta inexistente')
-        if action in mapping: c.execute('UPDATE users SET status=? WHERE id=?',(mapping[action],uid))
+        current=c.execute('SELECT nick,status,account_uuid FROM users WHERE id=?',(uid,)).fetchone()
+        if not current: raise HTTPException(404,'Conta inexistente')
+        nick,status,identity=current
+        if action=='purge' and status!='deleted':
+            raise HTTPException(409,'Exclua logicamente primeiro')
+        if os.getenv('DELETION_LEDGER_REQUIRED')=='1':
+            if not identity: raise RuntimeError('RC05_LEGACY_IDENTITY_ENROLLMENT_REQUIRED')
+            txid,seq=rec.begin(c,identity,action)
+            intent=(txid,seq,identity)
+        if action in allowed:
+            c.execute('UPDATE users SET status=? WHERE id=?',(allowed[action],uid))
         elif action=='purge':
-            if body.get('confirm')!='EXCLUIR' or not c.execute("SELECT 1 FROM users WHERE id=? AND status='deleted'",(uid,)).fetchone(): raise HTTPException(409,'Exclua logicamente primeiro e confirme')
-            record=c.execute('SELECT nick,salt,password FROM users WHERE id=?',(uid,)).fetchone()
-            if not record: raise HTTPException(404,'Conta inexistente')
-            fingerprint=deletion_fingerprint(record[1],record[2])
-            # Persist tombstone before committing deletion: after a crash,
-            # reconciliation removes the account on the next database access.
-            with deletion_ledger() as ledger:
-                lineage=ledger.execute('SELECT prior,successor FROM credential_lineage').fetchall()
-                predecessors={fingerprint}
-                for _ in range(len(lineage)):
-                    predecessors.update(prior for prior,successor in lineage if successor in predecessors)
-                ledger.executemany('INSERT OR IGNORE INTO tombstones VALUES(?,?)',
-                                   [(value,int(time.time())) for value in predecessors])
-                ledger.execute('DELETE FROM credential_lineage WHERE prior IN ('+','.join('?' for _ in predecessors)+') OR successor IN ('+','.join('?' for _ in predecessors)+')',tuple(predecessors)*2)
-            scrub_deleted_account(c,uid,record[0])
+            rec.scrub(c,uid,identity,nick)
         elif action=='password':
-            pw=body.get('password','')
-            if not isinstance(pw,str) or not 10<=len(pw)<=128: raise HTTPException(422,'Senha de 10 a 128 caracteres')
-            old=c.execute('SELECT salt,password FROM users WHERE id=?',(uid,)).fetchone()
-            prior=deletion_fingerprint(old[0],old[1])
-            salt=secrets.token_hex(16);new_password=digest(pw,salt)
-            successor=deletion_fingerprint(salt,new_password)
-            with deletion_ledger() as ledger:
-                ledger.execute('INSERT OR REPLACE INTO credential_lineage(prior,successor) VALUES(?,?)',(prior,successor))
-            c.execute('UPDATE users SET salt=?,password=? WHERE id=?',(salt,new_password,uid))
-        else: raise HTTPException(422,'Ação inválida')
+            salt=secrets.token_hex(16)
+            c.execute('UPDATE users SET salt=?,password=? WHERE id=?',(salt,digest(pw,salt),uid))
         c.execute('DELETE FROM sessions WHERE uid=?',(uid,))
-        if action=='purge':
-            audit(c,'participant_purge',{'deleted':True})
-        else: audit(c,'participant_'+action,{'id':uid})
+        if action=='purge': audit(c,'participant_purge',{'deleted':True})
+        else: audit(c,'participant_'+action,{'id':uid,'account_uuid':identity})
+    if intent:
+        # If interrupted, pending journal intent blocks subsequent requests.
+        with sqlite3.connect(DB,timeout=10) as c:
+            rec.complete(c,intent[0],intent[2],action,intent[1])
     return {'ok':True}
 
 @app.post('/api/publish',dependencies=[Depends(admin)])
