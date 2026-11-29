@@ -201,6 +201,52 @@ async function adminRefresh(){
     '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p>'+(r.publishedKey?'<small>Resultado já publicado</small>':'<button class="realEditOfficial" type="button" data-index="'+i+'">Editar</button> <button class="realPublish" type="button" data-index="'+i+'">Publicar resultado</button>')+'</div>').join('')+'</div>';
    const clearOfficial=()=>{editingIndex=null;['officialName','officialOrigin','officialPerson','officialSource'].forEach(id=>by(id).value='');by('officialAction').value='Manter';by('officialParty').value='';by('officialStatus').value='';by('officialConfirmed').checked=false;by('officialFormTitle').textContent='Adicionar pasta à conferência';};
    by('officialCancel').onclick=clearOfficial;
+   const controls=document.createElement('div');
+   controls.className='card form';
+   controls.innerHTML='<h3>Controle da apuração</h3><label>Total oficial de ministérios<input id="realOfficialTotal" type="number" min="1" max="200" value="'+esc(state.total||40)+'"></label>'+
+     '<h3>Resultados extras</h3>'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((label,i)=>'<label>'+label+'<input type="number" min="0" class="realOfficialExtra" data-extra="'+i+'" value="'+esc((state.extras||{})[i]??'')+'"></label>').join('')+
+     '<div class="spread"><button id="realSaveOfficialTotal" type="button">Salvar conferência</button><button id="realPublishOfficialExtras" type="button" '+(state.extrasLocked?'disabled':'')+'>Publicar resultados extras</button><button id="realFinalizeOfficial" type="button" '+(state.final?'disabled':'')+'>Finalizar apuração</button></div><p id="realOfficialControlsMsg" role="status"></p>';
+   by('resultados').append(controls);
+   const officialControls=()=>{
+     const total=Number(by('realOfficialTotal').value);
+     if(!Number.isInteger(total)||total<1||total>200)throw Error('Informe um total oficial válido.');
+     const extras={};
+     document.querySelectorAll('.realOfficialExtra').forEach(el=>{
+       if(el.value.trim()==='')return;
+       const value=Number(el.value);
+       if(!Number.isInteger(value)||value<0)throw Error('Informe valores inteiros nos extras.');
+       extras[el.dataset.extra]=value;
+     });
+     return {total,extras};
+   };
+   const saveControls=async()=>{
+     const latest=await api('/api/state');
+     const values=officialControls();
+     if(latest.state?.extrasLocked)values.extras=latest.state.extras||{};
+     const updated={...(latest.state||{}),...values};
+     const response=await send('/api/state',{revision:latest.revision,state:updated},'PUT');
+     return response.revision;
+   };
+   by('realSaveOfficialTotal').onclick=async()=>{
+     try{await saveControls();await adminRefresh()}catch(err){statusLine('realOfficialControlsMsg',err.message)}
+   };
+   by('realPublishOfficialExtras').onclick=async()=>{
+     if(!confirm('Confirmar a publicação dos resultados extras?'))return;
+     try{
+       const revision=await saveControls();
+       await send('/api/publish',{revision,extras:true});
+       await adminRefresh();await loadRanking();
+     }catch(err){statusLine('realOfficialControlsMsg',err.message)}
+   };
+   by('realFinalizeOfficial').onclick=async()=>{
+     if(!confirm('Finalizar a apuração? Esta operação não pode ser revertida pela interface.'))return;
+     try{
+       const latest=await api('/api/state');
+       await send('/api/state',{revision:latest.revision,state:{...(latest.state||{}),final:true}},'PUT');
+       await adminRefresh();await loadRanking();
+     }catch(err){statusLine('realOfficialControlsMsg',err.message)}
+   };
+
    by('officialAdd').onclick=async()=>{
     const name=by('officialName').value.trim();
     if(!name){statusLine('officialMessage','Informe a pasta ministerial.');return}
