@@ -96,7 +96,12 @@ function currentBets(){
 }
 function renderPredictions(){
  if(!own||!by('palpites'))return;
- const source=currentBets(),s=own.state,frozen=new Set((s.lockedPastas||[]).map(norm));
+ const s=own.state;
+ if(!s.initialized){
+  by('palpites').innerHTML='<h1>Meus palpites</h1><div class="card" role="status"><h3>Competição ainda não configurada</h3><p>O administrador precisa inicializar a lista de ministérios antes do registro de palpites.</p></div>';
+  return;
+ }
+ const source=currentBets(),frozen=new Set((s.lockedPastas||[]).map(norm));
  const n=by('palpites');const actions=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
  n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Temporada 2027</small></div><button id="realSave">Salvar rascunho</button></div>'+
  '<div class="card"><p>Salve rascunhos ou registre seu palpite. O bloqueio de cada pasta é validado pelo servidor.</p>'+
@@ -162,6 +167,48 @@ async function adminRefresh(){
  try{
   const info=await api('/api/state'),users=await api('/api/users');
   admin=info;
+  if(info.state===null){
+   // The authoritative /api/state is empty. No Radar, locks or results can
+   // be persisted until the administrator explicitly initializes it.
+   const section=by('admin');
+   if(section){
+    section.innerHTML='<div class="hero"><h1>Central administrativa</h1><p>Configuração inicial da competição</p></div>'+
+      '<div class="card form"><h3>Inicializar competição</h3>'+
+      '<p>Não existe estado inicial neste banco. Confira a lista de referência antes de habilitar os resultados, o Radar e os bloqueios.</p>'+
+      '<label>Ministérios de referência (um por linha)<textarea id="realInitialMinistries" rows="12"></textarea></label>'+
+      '<button id="realInitializeCompetition" type="button">Inicializar competição</button>'+
+      '<p id="realInitMessage" role="status"></p></div>';
+    by('realInitialMinistries').value=fallback.join('\n');
+    by('realInitializeCompetition').onclick=async()=>{
+     const names=by('realInitialMinistries').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+     if(!names.length||names.length>200||new Set(names.map(norm)).size!==names.length){
+      statusLine('realInitMessage','Informe entre 1 e 200 ministérios, sem duplicações.');return;
+     }
+     if(!confirm('Inicializar a competição com '+names.length+' ministérios?'))return;
+     const button=by('realInitializeCompetition');button.disabled=true;
+     try{
+      const latest=await api('/api/state');
+      if(latest.state!==null){statusLine('realInitMessage','A competição já foi inicializada. Recarregue o painel.');return;}
+      const state={reference:names,official:[],published:[],publishedExtras:{},
+                   lockedPastas:[],extrasLocked:false,locked:false,final:false,
+                   radar:[],total:40,extras:{},players:[]};
+      await send('/api/state',{revision:latest.revision,state},'PUT');
+      await adminRefresh();await loadRadar();
+     }catch(error){statusLine('realInitMessage','Não foi possível inicializar: '+error.message)}
+     finally{if(button.isConnected)button.disabled=false}
+    };
+   }
+   if(by('painel')){
+    const n=by('painel');
+    const alert=document.createElement('div');alert.className='card';
+    alert.innerHTML='<h3>Configuração inicial pendente</h3><p>A competição ainda não possui estado cadastrado.</p><button data-go="admin" type="button">Abrir configuração administrativa</button>';
+    n.prepend(alert);
+   }
+   for(const id of ['resultados','bloqueios','editorial']){
+    if(by(id))by(id).innerHTML='<h1>'+({resultados:'Resultados oficiais',bloqueios:'Bloqueios ministeriais',editorial:'Radar editorial'}[id])+'</h1><div class="card" role="status">Inicialize a competição na Central administrativa antes de utilizar este módulo.</div>';
+   }
+   return;
+  }
   if(by('admin')){
    by('admin').innerHTML='<div class="hero"><h1>Central administrativa</h1><p>Temporada 2027</p></div>'+
     '<div class="grid two"><button class="card tile" data-go="resultados">Resultados oficiais</button><button class="card tile" data-go="bloqueios">Bloqueios ministeriais</button><button class="card tile" data-go="editorial">Radar editorial</button></div>'+
