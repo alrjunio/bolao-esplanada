@@ -102,6 +102,20 @@ class InstitutionalCorrections(unittest.TestCase):
             self.assertEqual(c.execute('PRAGMA integrity_check').fetchone()[0],'ok')
             self.assertIsNone(c.execute("SELECT uid FROM sessions WHERE token='historic-session'").fetchone())
 
+    def test_password_rotation_then_restore_old_backup(self):
+        self.register('RotatedUser',True)
+        snapshot=Path(self.tmp.name)/'before-password-change.sqlite3'
+        with sqlite3.connect(m.DB) as src, sqlite3.connect(snapshot) as dst:
+            src.backup(dst)
+        with m.connect() as c:
+            uid=c.execute("SELECT id FROM users WHERE nick='RotatedUser'").fetchone()[0]
+        m.manage(uid,{'action':'password','password':'a-different-password-2026'})
+        m.manage(uid,{'action':'delete'})
+        m.manage(uid,{'action':'purge','confirm':'EXCLUIR'})
+        shutil.copyfile(snapshot,m.DB)
+        with m.connect() as c:
+            self.assertIsNone(c.execute("SELECT id FROM users WHERE nick='RotatedUser'").fetchone())
+
     def test_missing_required_ledger_fails_closed(self):
         self.ledger.unlink()
         with self.assertRaises((RuntimeError,sqlite3.OperationalError)):
