@@ -60,6 +60,27 @@ def provision(file):
             previous TEXT NOT NULL, signature TEXT NOT NULL
         )""")
         db.execute('CREATE UNIQUE INDEX event_phase ON events(txid,phase)')
+        db.execute('CREATE TABLE enrolled_identifiers (account_uuid TEXT PRIMARY KEY, signature TEXT NOT NULL)')
+
+def legacy_identity(salt,key):
+    # The original 128-bit random salt (not the password or its hash) permits
+    # deterministic recovery of a legacy identity when the original snapshot
+    # belongs to an account enrolled during the one-time migration.
+    try:
+        entropy=bytes.fromhex(salt)
+    except (TypeError,ValueError):
+        raise RuntimeError('RC05_LEGACY_IDENTITY_AMBIGUOUS')
+    if len(entropy)!=16:
+        raise RuntimeError('RC05_LEGACY_IDENTITY_AMBIGUOUS')
+    return hmac.new(key,b'legacy-account-v1:'+entropy,hashlib.sha256).hexdigest()[:32]
+
+def known_enrollments(db,key):
+    rows=db.execute('SELECT account_uuid,signature FROM enrolled_identifiers').fetchall()
+    for uid,digest in rows:
+        expected=hmac.new(key,('enrolled-v1:'+uid).encode(),hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected,digest):
+            raise RuntimeError('RC05_ENROLLMENT_INTEGRITY_INVALID')
+    return {r[0] for r in rows}
 
 def read_events(db,key):
     records=db.execute('SELECT seq,txid,account_uuid,action,phase,ts,version,previous,signature FROM events ORDER BY seq').fetchall()
@@ -190,8 +211,21 @@ def offline_reconcile(c):
     if pending: raise RuntimeError('RC05_PENDING_INTENT_MANUAL_RESOLUTION_REQUIRED')
     prior=watermark(c)
     if prior>head: raise RuntimeError('RC05_LEDGER_BEHIND_DB')
-    if c.execute('SELECT 1 FROM users WHERE account_uuid IS NULL LIMIT 1').fetchone():
-        raise RuntimeError('RC05_LEGACY_RESTORE_UNMAPPED')
+    missing=c.execute('SELECT id,salt FROM users WHERE account_uuid IS NULL').fetchall()
+    if missing:
+        with journal() as (ledger,key):
+            enrolled=known_enrollments(ledger,key)
+        derived=[]
+        for numeric_id,salt in missing:
+            identity=legacy_identity(salt,key)
+            if identity not in enrolled:
+                raise RuntimeError('RC05_LEGACY_RESTORE_UNMAPPED')
+            derived.append((identity,numeric_id))
+        # Restore candidates only; no implicit migration on request.
+        try:
+            c.executemany('UPDATE users SET account_uuid=? WHERE id=?',derived)
+        except sqlite3.IntegrityError:
+            raise RuntimeError('RC05_LEGACY_RESTORE_IDENTITY_COLLISION')
     # The watermark is recorded with the application snapshot. Old backups
     # replay only completed events newer than that snapshot.
     completions={r[1]:r for r in records if r[4]=='confirm'}
@@ -207,12 +241,28 @@ def offline_reconcile(c):
     return len(changes),head
 
 def enroll_legacy(c):
-    """One-time explicit conversion of the CURRENT authoritative DB in maintenance."""
+    """Explicit one-time maintenance migration of the CURRENT authoritative DB.
+
+    The signed enrollment map resolves only unambiguous, previously enrolled
+    legacy snapshots. No nickname or SQLite integer ID is written to the journal.
+    """
     schema(c)
-    if inspect()[0] or watermark(c): raise RuntimeError('RC05_ENROLLMENT_REQUIRES_EMPTY_JOURNAL')
-    count=0
+    if inspect()[0] or watermark(c):
+        raise RuntimeError('RC05_ENROLLMENT_REQUIRES_EMPTY_JOURNAL')
+    missing=c.execute('SELECT id,salt FROM users WHERE account_uuid IS NULL').fetchall()
+    with journal() as (ledger,key):
+        known=known_enrollments(ledger,key)
+        identities=[]
+        for numeric_id,salt in missing:
+            identifier=legacy_identity(salt,key)
+            signature=hmac.new(key,('enrolled-v1:'+identifier).encode(),hashlib.sha256).hexdigest()
+            ledger.execute('INSERT OR IGNORE INTO enrolled_identifiers VALUES(?,?)',(identifier,signature))
+            identities.append((identifier,numeric_id))
+        # The durable enrollment map commits before identities are written to
+        # the restorable DB. A retry is deterministic after interruption.
     with c:
-        for (uid,) in c.execute('SELECT id FROM users WHERE account_uuid IS NULL').fetchall():
-            c.execute('UPDATE users SET account_uuid=? WHERE id=?',(secrets.token_hex(16),uid))
-            count+=1
-    return count
+        try:
+            c.executemany('UPDATE users SET account_uuid=? WHERE id=?',identities)
+        except sqlite3.IntegrityError:
+            raise RuntimeError('RC05_ENROLLMENT_IDENTITY_COLLISION')
+    return len(identities)
