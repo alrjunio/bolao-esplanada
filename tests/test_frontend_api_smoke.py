@@ -211,7 +211,7 @@ class LaunchFrontendAPI(unittest.TestCase):
         before=self.client.get("/api/own")
         self.assertEqual(before.status_code,200,before.text)
         self.assertFalse(before.json()["state"]["initialized"])
-        provisional={"nick":"IntegrationTest","total":1,"extras":{},
+        provisional={"nick":"IntegrationTest","total":40,"extras":{},
                      "rows":[{"n":"Educação","a":"Manter","origin":"",
                               "person":"Alguém","party":"PT","status":"Novo titular"}]}
         denied=self.client.put("/api/own",json={
