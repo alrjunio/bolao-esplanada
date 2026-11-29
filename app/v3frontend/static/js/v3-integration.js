@@ -306,8 +306,10 @@ async function adminRefresh(){
     button.disabled=true;
     statusLine('officialMessage','Salvando registro oficial...');
     try{
-     const latest=await api('/api/state');
-     if(!latest.state)throw Error('Inicialize a competição antes de cadastrar resultados.');
+     // Use the state already loaded by adminRefresh: issue PUT immediately.
+     // The backend revision check rejects stale concurrent edits with HTTP 409.
+     const latest=admin;
+     if(!latest||!latest.state)throw Error('Inicialize a competição antes de cadastrar resultados.');
      const currentRows=latest.state.official||[];
      if(target!==null && (!rows[target] || norm(currentRows[target]?.n)!==norm(rows[target].n))){
        throw Error('A lista oficial mudou. Recarregue e confira o registro antes de editar.');
