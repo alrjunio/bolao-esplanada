@@ -1,0 +1,117 @@
+"""GER-055-A: end-to-end synthetic API smoke checks for the launch frontend.
+No production credentials, databases or network dependencies are used.
+"""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from app import main as m
+
+class LaunchFrontendAPI(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.previous_db=m.DB
+        m.DB=Path(self.temp.name)/"frontend-smoke.sqlite3"
+        self.env=patch.dict(os.environ,{
+            "INVITE_CODE":"local-test-invite",
+            "ADMIN_USER":"local-test-admin",
+            "ADMIN_PASSWORD":"local-admin-password-only",
+            "COOKIE_SECURE":"0",
+            "DELETION_LEDGER_REQUIRED":"0",
+            "DELETION_LEDGER_PATH":""
+        })
+        self.env.start()
+        self.client=TestClient(m.app)
+
+    def tearDown(self):
+        self.client.close()
+        self.env.stop()
+        m.DB=self.previous_db
+        self.temp.cleanup()
+
+    def register(self):
+        response=self.client.post("/api/register",json={
+            "nick":"IntegrationTest","password":"local-test-password-123",
+            "invite":"local-test-invite","ageConfirmed":True})
+        self.assertEqual(response.status_code,200,response.text)
+        return self.client
+
+    def test_registration_login_logout_and_age_requirement(self):
+        blocked=self.client.post("/api/register",json={
+            "nick":"Minor","password":"local-test-password-123",
+            "invite":"local-test-invite","ageConfirmed":False})
+        self.assertEqual(blocked.status_code,422,blocked.text)
+        self.register()
+        self.assertEqual(self.client.get("/api/me").json()["role"],"participant")
+        r=self.client.post("/api/logout",json={})
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual(self.client.get("/api/me").status_code,401)
+        login=self.client.post("/api/login",json={"nick":"IntegrationTest","password":"local-test-password-123"})
+        self.assertEqual(login.status_code,200,login.text)
+
+    def test_draft_and_bet_persist_across_reads(self):
+        self.register()
+        state=self.client.get("/api/own").json()
+        revision=state["revision"]
+        row={"n":"Educação","a":"Manter","origin":"","person":"Teste",
+             "party":"PT","status":"Novo titular"}
+        draft={"nick":"IntegrationTest","total":1,"rows":[row],"extras":{}}
+        first=self.client.put("/api/own",json={"revision":revision,"state":{"draft":draft,"bet":None}})
+        self.assertEqual(first.status_code,200,first.text)
+        own=self.client.get("/api/own").json()
+        self.assertEqual(own["state"]["draft"]["rows"][0]["person"],"Teste")
+        self.assertIsNone(own["state"]["bet"])
+        second=self.client.put("/api/own",json={"revision":own["revision"],
+                "state":{"draft":draft,"bet":draft}})
+        self.assertEqual(second.status_code,200,second.text)
+        other=TestClient(m.app)
+        try:
+            self.assertEqual(other.post("/api/login",json={
+                "nick":"IntegrationTest","password":"local-test-password-123"}).status_code,200)
+            stored=other.get("/api/own").json()
+            self.assertEqual(stored["state"]["bet"]["rows"][0]["n"],"Educação")
+            self.assertEqual(stored["state"]["draft"]["total"],1)
+            ranked=other.get("/api/ranking")
+            self.assertEqual(ranked.status_code,200)
+            self.assertEqual(ranked.json()["ranking"][0]["nick"],"IntegrationTest")
+        finally: other.close()
+
+    def test_admin_users_radar_and_state(self):
+        self.register()
+        admin=TestClient(m.app)
+        try:
+            login=admin.post("/api/login",json={"nick":"local-test-admin",
+                                                   "password":"local-admin-password-only"})
+            self.assertEqual(login.status_code,200,login.text)
+            self.assertEqual(admin.get("/api/me").json()["role"],"admin")
+            self.assertEqual(len(admin.get("/api/users").json()),1)
+            initial=admin.get("/api/state").json()
+            g={"reference":["Educação"],"official":[],"locked":False,"final":False}
+            update=admin.put("/api/state",json={"revision":initial["revision"],"state":g})
+            self.assertEqual(update.status_code,200,update.text)
+            radar=admin.get("/api/radar").json()
+            addition=admin.post("/api/radar",json={
+                "action":"add","revision":radar["revision"],"ministry":"Educação",
+                "person":"Pessoa fictícia","source":"Fonte sintética","confidence":45})
+            self.assertEqual(addition.status_code,200,addition.text)
+            public=self.client.get("/api/radar")
+            self.assertEqual(public.status_code,200,public.text)
+            self.assertEqual(public.json()["entries"][0]["confidence"],45)
+        finally: admin.close()
+
+    def test_modular_ui_and_adapter_assets(self):
+        html=self.client.get("/v3")
+        self.assertEqual(html.status_code,200,html.text)
+        self.assertIn("v3-integration.js",html.text)
+        self.assertIn('id="palpites"',html.text)
+        js=self.client.get("/v3-assets/js/v3-integration.js")
+        self.assertEqual(js.status_code,200,js.text)
+        for endpoint in ("/api/register","/api/login","/api/own","/api/ranking",
+                         "/api/radar","/api/users","/api/custom-ministries",
+                         "/api/name-review"):
+            self.assertIn(endpoint,js.text)
+
+if __name__=="__main__":
+    unittest.main()
