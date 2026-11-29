@@ -31,6 +31,7 @@ async function api(path,opt){
 }
 const send=(path,payload,method='POST')=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
 let role='anonymous',own=null,admin=null,rank=null,radar=null;
+let predictionsBusy=false;
 window.__v3AllowScreen=id=>allowed.has(id)&&!(['admin','resultados','bloqueios','editorial'].includes(id)&&role!=='admin')&&!(id==='palpites'&&role==='admin')&&(role!=='anonymous'||['inicio','painel','regras','radar','confirmacoes'].includes(id));
 function select(options,val,attrs){return '<select '+(attrs||'')+'>'+options.map(v=>'<option value="'+esc(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(v||'Selecione')+'</option>').join('')+'</select>'}
 function goSafe(screen){if(typeof go==='function')go(screen);else location.hash=screen}
@@ -96,7 +97,6 @@ function currentBets(){
 function renderPredictions(){
  if(!own||!by('palpites'))return;
  const source=currentBets(),s=own.state,frozen=new Set((s.lockedPastas||[]).map(norm));
- const activeBet=s.bet||null;
  const n=by('palpites');const actions=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
  n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Temporada 2027</small></div><button id="realSave">Salvar rascunho</button></div>'+
  '<div class="card"><p>Salve rascunhos ou registre seu palpite. O bloqueio de cada pasta é validado pelo servidor.</p>'+
@@ -110,12 +110,15 @@ function renderPredictions(){
  })}
  function collect(){
   const rows=rowInputs().filter(r=>r.n.trim());
+  const lockedRows=((s.bet&&s.bet.rows)||[]).filter(r=>frozen.has(norm(r.n)));
+  for(const previous of lockedRows){const at=rows.findIndex(r=>norm(r.n)===norm(previous.n));if(at<0)rows.push(cleanRow(previous));else rows[at]=cleanRow(previous)}
   const seen=new Set();for(const row of rows){const key=norm(row.n);if(seen.has(key))throw Error('Não repita ministérios.');seen.add(key)}
+  if(rows.length>200)throw Error('Limite de 200 registros excedido.');
   const extras={};document.querySelectorAll('.realExtra').forEach(el=>{if(el.value.trim()!=='')extras[el.dataset.extra]=Number(el.value)});
   return {nick:s.nick,total:Number(by('realTotal').value||40),rows,extras};
  }
  async function persist(bet){
-  try{const state=collect();const r=await send('/api/own',{revision:own.revision,state:{draft:state,bet:bet?state:activeBet}},'PUT');own.revision=r.revision;own.state.draft=state;if(bet)own.state.bet=state;statusLine('realStatus',bet?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.')}catch(e){statusLine('realStatus',e.message)}
+  try{const state=collect();const r=await send('/api/own',{revision:own.revision,state:{draft:state,bet:bet?state:(own.state.bet||null)}},'PUT');own.revision=r.revision;own.state.draft=state;if(bet)own.state.bet=state;statusLine('realStatus',bet?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.')}catch(e){statusLine('realStatus',e.message)}
  }
  by('realSave').onclick=()=>persist(false);
  by('realBet').onclick=()=>persist(true);
@@ -126,7 +129,7 @@ function cardRow(r,i,locked){
  const row=(key,label,body)=>'<label>'+label+body+'</label>';
  const inp=(key,value,readonly)=>'<input data-field="'+key+'" value="'+esc(value)+'" '+(readonly||disable)+'>';
  return '<div class="card form" data-row="'+i+'"><div class="spread"><h3>Ministério '+(i+1)+'</h3><small>'+(locked?'Bloqueado':'Editável')+'</small></div>'+
- row('n','Pasta',inp('n',r.n,r.n?'readonly':''))+
+ row('n','Pasta',inp('n',r.n,''))+
  row('a','Ação',select(['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'],r.a,'data-field="a" '+disable))+
  row('origin','Pasta de origem / relacionada',inp('origin',r.origin,''))+
  row('person','Titular previsto',inp('person',r.person,''))+
