@@ -34,6 +34,19 @@ class FrontendIntegration(unittest.TestCase):
         for script in ('predictions.js','radar.js','admin.js','comparison.js','simulator.js'):
             self.assertNotIn('/v3-assets/js/'+script,html)
 
+    def test_official_save_handler_not_blocked_by_optional_admin_queries(self):
+        js=self.client.get('/v3-assets/js/v3-integration.js')
+        self.assertEqual(js.status_code,200,js.text)
+        code=js.text
+        # This lookup used to be awaited before the official-save onclick.
+        # A slow name-review/custom-ministries response left the button inert.
+        self.assertNotIn('await Promise.all([loadCustom(),loadReview()])',code)
+        self.assertIn('void Promise.allSettled([loadCustom(),loadReview()])',code)
+        self.assertIn("by('officialAdd').onclick=async()=>",code)
+        self.assertIn("await send('/api/state'",code)
+        self.assertIn("Salvando registro oficial",code)
+        self.assertIn("Falha ao salvar:",code)
+
     def test_legacy_homepage_untouched(self):
         r=self.client.get('/')
         self.assertEqual(r.status_code,200)
