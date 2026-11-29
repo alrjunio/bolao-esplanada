@@ -206,6 +206,63 @@ class LaunchFrontendAPI(unittest.TestCase):
         finally:
             administrator.close()
 
+    def test_empty_state_requires_explicit_administrative_initialization(self):
+        self.register()
+        before=self.client.get("/api/own")
+        self.assertEqual(before.status_code,200,before.text)
+        self.assertFalse(before.json()["state"]["initialized"])
+        provisional={"nick":"IntegrationTest","total":1,"extras":{},
+                     "rows":[{"n":"Educação","a":"Manter","origin":"",
+                              "person":"Alguém","party":"PT","status":"Novo titular"}]}
+        denied=self.client.put("/api/own",json={
+            "revision":before.json()["revision"],
+            "state":{"draft":provisional,"bet":provisional}})
+        self.assertEqual(denied.status_code,409,denied.text)
+        operator=TestClient(m.app)
+        try:
+            self.assertEqual(operator.post("/api/login",json={
+                "nick":"local-test-admin","password":"local-admin-password-only"}).status_code,200)
+            first=operator.get("/api/state")
+            self.assertEqual(first.status_code,200,first.text)
+            self.assertIsNone(first.json()["state"])
+            invalid=operator.put("/api/state",json={
+                "revision":first.json()["revision"],"state":{"reference":[],"official":[]}})
+            self.assertEqual(invalid.status_code,422,invalid.text)
+            untouched=operator.get("/api/state")
+            self.assertIsNone(untouched.json()["state"])
+            initial={"reference":["Educação","Saúde"],"official":[],
+                     "published":[],"publishedExtras":{},"lockedPastas":[],
+                     "extrasLocked":False,"locked":False,"final":False,
+                     "radar":[],"total":40,"extras":{},"players":[]}
+            created=operator.put("/api/state",json={
+                "revision":untouched.json()["revision"],"state":initial})
+            self.assertEqual(created.status_code,200,created.text)
+            self.assertEqual(created.json()["revision"],1)
+            initialized=operator.get("/api/state").json()
+            self.assertEqual(initialized["state"]["reference"],["Educação","Saúde"])
+            self.assertEqual(initialized["state"]["radar"],[])
+            repeat=operator.put("/api/state",json={
+                "revision":0,"state":initial})
+            self.assertEqual(repeat.status_code,409,repeat.text)
+            radar=operator.post("/api/radar",json={
+                "revision":initialized["revision"],"action":"add",
+                "ministry":"Educação","person":"Pessoa sintética",
+                "source":"Referência sintética","confidence":20})
+            self.assertEqual(radar.status_code,200,radar.text)
+            locked=operator.post("/api/lock-pasta",json={
+                "revision":radar.json()["revision"],"names":["Saúde"]})
+            self.assertEqual(locked.status_code,200,locked.text)
+            self.assertIn("saude",locked.json()["state"]["lockedPastas"])
+        finally:
+            operator.close()
+        state=self.client.get("/api/own").json()["state"]
+        self.assertTrue(state["initialized"])
+        self.assertEqual(state["reference"],["Educação","Saúde"])
+        new_save=self.client.put("/api/own",json={
+            "revision":self.client.get("/api/own").json()["revision"],
+            "state":{"draft":provisional,"bet":None}})
+        self.assertEqual(new_save.status_code,200,new_save.text)
+
     def test_modular_ui_and_adapter_assets(self):
         html=self.client.get("/v3")
         self.assertEqual(html.status_code,200,html.text)
