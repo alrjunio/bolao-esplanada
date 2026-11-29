@@ -1,0 +1,170 @@
+/* GER-052-A: adapter over the approved visual shell. All data comes from RC-04 APIs. */
+(function () {
+'use strict';
+const by=id=>document.getElementById(id);
+const esc=x=>String(x==null?'':x).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[ch]));
+const norm=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim().replace(/\s+/g,' ');
+const statusLine=(id,msg)=>{const n=by(id);if(n)n.textContent=msg};
+const party=['AGIR','AVANTE','CIDADANIA','DC','DEMOCRATA','MDB','MISSÃO','MOBILIZA','NOVO','PCB','PCdoB','PCO','PDT','PL','PODE','PP','PRD','PRTB','PSB','PSD','PSDB','PSOL','PSTU','PT','PV','REDE','REPUBLICANOS','SOLIDARIEDADE','UNIÃO','UP','Sem filiação partidária'];
+const fallback=['Agricultura e Pecuária','Cidades','Ciência, Tecnologia e Inovação','Comunicações','Cultura','Defesa','Desenvolvimento Agrário e Agricultura Familiar','Desenvolvimento e Assistência Social, Família e Combate à Fome','Desenvolvimento, Indústria, Comércio e Serviços','Direitos Humanos e da Cidadania','Educação','Empreendedorismo, Microempresa e Empresa de Pequeno Porte','Esporte','Fazenda','Gestão e Inovação em Serviços Públicos','Igualdade Racial','Integração e Desenvolvimento Regional','Justiça e Segurança Pública','Meio Ambiente e Mudança do Clima','Minas e Energia','Mulheres','Pesca e Aquicultura','Planejamento e Orçamento','Portos e Aeroportos','Povos Indígenas','Previdência Social','Relações Exteriores','Saúde','Trabalho e Emprego','Transportes'];
+const allowed=new Set(['inicio','painel','palpites','ranking','radar','confirmacoes','regras','admin','resultados','bloqueios','editorial','outros']);
+document.addEventListener('click',e=>{const a=e.target.closest('[data-go]');if(a&&!allowed.has(a.dataset.go)){e.stopImmediatePropagation();e.preventDefault();}},true);
+document.querySelectorAll('[data-go]').forEach(n=>{if(!allowed.has(n.dataset.go))n.style.display='none'});
+document.querySelectorAll('.demo,.navfoot').forEach(n=>{n.style.display='none'});
+const landing=by('inicio');
+if(landing){const metric=landing.querySelector('.hero .grid');if(metric)metric.innerHTML='<div><div class="metric">2027</div><small>Temporada</small></div><div><div class="metric">100%</div><small>Gratuito</small></div><div><div class="metric">18+</div><small>Participação</small></div>';const notice=landing.querySelector('.notice');if(notice)notice.textContent='Participação recreativa e independente. Sem premiação financeira.';}
+const footer=document.querySelector('footer');if(footer){footer.classList.remove('demo');footer.style.display='block';footer.textContent='Bolão da Esplanada 2027 • Independente • ';const a=document.createElement('a');a.href='/legal';a.textContent='Termos e privacidade';footer.append(a);}
+async function api(path,opt){
+ const options=Object.assign({cache:'no-store',credentials:'same-origin'},opt||{});
+ const r=await fetch(path,options);
+ let j;try{j=await r.json()}catch{j={}};
+ if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:'Falha HTTP '+r.status);
+ return j;
+}
+const send=(path,payload,method='POST')=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+let role='anonymous',own=null,admin=null,rank=null,radar=null;
+function select(options,val,attrs){return '<select '+(attrs||'')+'>'+options.map(v=>'<option value="'+esc(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(v||'Selecione')+'</option>').join('')+'</select>'}
+function goSafe(screen){if(typeof go==='function')go(screen);else location.hash=screen}
+function gate(){
+ const screen=by('painel');if(!screen)return;
+ screen.innerHTML='<div class="hero"><h1>Acesse o Bolão</h1><p>Temporada 2027 • Participação gratuita</p></div>'+
+ '<div class="card form" style="max-width:560px;margin:auto"><label>Apelido<input id="realNick" autocomplete="username"></label>'+
+ '<label>Senha<input id="realPassword" type="password" autocomplete="current-password"></label>'+
+ '<label>Código de convite (somente cadastro)<input id="realInvite"></label>'+
+ '<label style="display:flex;align-items:center;gap:9px"><input id="realAdult" type="checkbox" style="width:auto"> Declaro que tenho 18 anos completos ou mais e li os <a href="/legal">termos de uso e privacidade</a>.</label>'+
+ '<div class="spread"><button id="realLogin">Entrar</button><button id="realRegister">Criar conta</button></div>'+
+ '<p id="realAuthError" role="status"></p></div>';
+ for(const action of ['login','register']){
+  by('real'+(action==='login'?'Login':'Register')).onclick=async()=>{
+   const data={nick:by('realNick').value,password:by('realPassword').value,invite:by('realInvite').value};
+   if(action==='register'){data.ageConfirmed=by('realAdult').checked;if(!data.ageConfirmed){statusLine('realAuthError','Confirme sua maioridade para se cadastrar.');return}}
+   try{await send('/api/'+action,data);location.reload()}catch(e){statusLine('realAuthError',e.message)}
+  };
+ }
+ by('palpites').innerHTML='<h1>Meus palpites</h1><div class="card">Entre em sua conta para registrar previsões.</div>';
+ by('admin').style.display='none';
+ goSafe('painel');
+}
+function cleanRow(x){return {n:String(x.n||''),a:String(x.a||'Manter'),origin:String(x.origin||''),person:String(x.person||''),party:String(x.party||''),status:String(x.status||'')}}
+function setDashboard(){
+ const n=by('painel');if(!n)return;
+ const items=[['palpites','✎','Meus palpites','Preencha e salve suas previsões'],['ranking','♜','Ranking geral','Acompanhe os pontos'],['radar','◎','Radar da Esplanada','Registros editoriais'],['confirmacoes','✓','Confirmações','Informações oficialmente publicadas'],['regras','?','Como jogar','Regras e privacidade']];
+ n.innerHTML='<div class="hero"><h1>Bolão da Esplanada 2027</h1><p>Preveja • Compita • Conquiste</p></div>'+
+ '<div class="grid two">'+items.map(v=>'<button class="card tile" data-go="'+v[0]+'"><span class="symbol">'+v[1]+'</span><h3>'+v[2]+'</h3><small>'+v[3]+'</small></button>').join('')+'</div>'+
+ '<div class="card"><button id="realLogout">Sair da conta</button></div>';
+ by('realLogout').onclick=async()=>{try{await send('/api/logout',{});location.reload()}catch(e){alert(e.message)}};
+}
+async function loadRanking(){
+ const n=by('ranking');if(!n)return;
+ try{rank=await api('/api/ranking');
+ n.innerHTML='<h1>Ranking geral</h1><div class="card"><div class="spread"><h3>Classificação</h3><small>'+rank.participantCount+' participante(s)</small></div><div class="tablewrap"><table><thead><tr><th>Posição</th><th>Participante</th><th>Pontos</th></tr></thead><tbody>'+
+ (rank.ranking||[]).map((r,i)=>'<tr><td>'+(i+1)+'º</td><td>'+esc(r.nick)+'</td><td>'+Number(r.pts||0)+'</td></tr>').join('')+'</tbody></table></div></div>';
+ if(!(rank.ranking||[]).length)n.innerHTML+='<p class="muted">Nenhum palpite registrado.</p>';
+ const confirmations=by('confirmacoes');
+ if(confirmations)confirmations.innerHTML='<h1>Últimas confirmações</h1><div class="stack">'+(rank.published||[]).map(r=>'<div class="card"><h3>'+esc(r.n)+'</h3><p>'+esc(r.person||'Aguardando titular')+'</p><small>'+esc(r.source||'Fonte não informada')+'</small></div>').join('')+'</div>';
+ }catch(e){n.innerHTML='<h1>Ranking geral</h1><p role="status">'+esc(e.message)+'</p>'}
+}
+async function loadRadar(){
+ const n=by('radarCards');if(!n)return;
+ try{radar=await api('/api/radar');
+ n.innerHTML=(radar.entries||[]).map(r=>'<div class="card"><small>'+esc(r.ministry)+'</small><h3>'+esc(r.person)+'</h3><div class="metric red">'+Number(r.confidence||0)+'%</div><small>'+esc(r.source)+'</small></div>').join('')||'<div class="card">Ainda não há cotações editoriais registradas.</div>';
+ const rise=by('rise'),fall=by('fall');if(rise)rise.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';if(fall)fall.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';
+ const p=by('profile');if(p)p.innerHTML='<h2>Radar editorial</h2><p>Índices manuais, sem caráter oficial e sem uso de palpites privados.</p>';
+ }catch(e){n.textContent=e.message}
+}
+function currentBets(){
+ const s=own.state,source=s.draft||s.bet||{};
+ const rows=(source.rows||[]).map(cleanRow);
+ const present=new Set(rows.map(r=>norm(r.n)));
+ const frozen=new Set((s.lockedPastas||[]).map(norm));
+ const seed=(s.reference&&s.reference.length?s.reference:fallback);
+ for(const name of seed)if(!present.has(norm(name))&&!frozen.has(norm(name)))rows.push(cleanRow({n:name}));
+ return {nick:s.nick||'',total:source.total||40,rows,extras:Object.assign({},source.extras||{})};
+}
+function renderPredictions(){
+ if(!own||!by('palpites'))return;
+ const source=currentBets(),s=own.state,frozen=new Set((s.lockedPastas||[]).map(norm));
+ const n=by('palpites');const actions=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
+ n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Temporada 2027</small></div><button id="realSave">Salvar rascunho</button></div>'+
+ '<div class="card"><p>Salve rascunhos ou registre seu palpite. O bloqueio de cada pasta é validado pelo servidor.</p>'+
+ '<div class="grid two"><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
+ '<div><h3>Palpites complementares</h3>'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]||'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></div></div>'+
+ '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')+'</div>'+
+ '<div class="card"><button id="realAdd" '+(s.locked?'disabled':'')+'>Adicionar ministério</button> <button id="realBet" '+(s.locked?'disabled':'')+'>Registrar palpite</button><p id="realStatus" role="status"></p></div>';
+ function rowInputs(){return Array.from(by('realRows').querySelectorAll('[data-row]')).map(card=>{
+  const get=key=>card.querySelector('[data-field="'+key+'"]').value;
+  return cleanRow({n:get('n'),a:get('a'),origin:get('origin'),person:get('person'),party:get('party'),status:get('status')});
+ })}
+ function collect(){
+  const rows=rowInputs().filter(r=>r.n.trim());
+  const extras={};document.querySelectorAll('.realExtra').forEach(el=>{if(el.value.trim()!=='')extras[el.dataset.extra]=Number(el.value)});
+  return {nick:s.nick,total:Number(by('realTotal').value||40),rows,extras};
+ }
+ async function persist(bet){
+  try{const state=collect();const r=await send('/api/own',{revision:own.revision,state:{draft:state,bet:bet?state:s.bet||null}},'PUT');own.revision=r.revision;own.state.draft=state;if(bet)own.state.bet=state;statusLine('realStatus',bet?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.')}catch(e){statusLine('realStatus',e.message)}
+ }
+ by('realSave').onclick=()=>persist(false);
+ by('realBet').onclick=()=>persist(true);
+ by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')};
+}
+function cardRow(r,i,locked){
+ const disable=locked?'disabled':'';
+ const row=(key,label,body)=>'<label>'+label+body+'</label>';
+ const inp=(key,value,readonly)=>'<input data-field="'+key+'" value="'+esc(value)+'" '+(readonly||disable)+'>';
+ return '<div class="card form" data-row="'+i+'"><div class="spread"><h3>Ministério '+(i+1)+'</h3><small>'+(locked?'Bloqueado':'Editável')+'</small></div>'+
+ row('n','Pasta',inp('n',r.n,r.n?'readonly':''))+
+ row('a','Ação',select(['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'],r.a,'data-field="a" '+disable))+
+ row('origin','Pasta de origem / relacionada',inp('origin',r.origin,''))+
+ row('person','Titular previsto',inp('person',r.person,''))+
+ row('party','Partido',select(['',...party],r.party,'data-field="party" '+disable))+
+ row('status','Situação',select(['','Permanece','Novo titular'],r.status,'data-field="status" '+disable))+'</div>';
+}
+async function adminRefresh(){
+ try{
+  const info=await api('/api/state'),users=await api('/api/users');
+  admin=info;
+  if(by('admin')){
+   by('admin').innerHTML='<div class="hero"><h1>Central administrativa</h1><p>Temporada 2027</p></div>'+
+    '<div class="grid two"><button class="card tile" data-go="resultados">Resultados oficiais</button><button class="card tile" data-go="bloqueios">Bloqueios ministeriais</button><button class="card tile" data-go="editorial">Radar editorial</button></div>'+
+    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><p id="adminMessage" role="status"></p>';
+   by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
+   by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
+  }
+  const state=admin.state||{},rows=state.official||[];
+  if(by('bloqueios')){
+   by('bloqueios').innerHTML='<h1>Bloqueios ministeriais</h1><div class="card"><label>Nome da pasta<input id="realLockName"></label><button id="realLock">Bloquear pasta</button><p id="realLockMessage" role="status"></p></div>'+
+   '<div class="card">'+(state.lockedPastas||[]).map(s=>'<div class="row">'+esc(s)+'</div>').join('')+'</div>';
+   by('realLock').onclick=async()=>{const name=by('realLockName').value.trim();if(!name)return;try{await send('/api/lock-pasta',{revision:admin.revision,names:[name]});await adminRefresh()}catch(e){statusLine('realLockMessage',e.message)}};
+  }
+  if(by('resultados')){
+   by('resultados').innerHTML='<h1>Resultados oficiais</h1><div class="card form"><h3>Adicionar pasta à conferência</h3><label>Pasta<input id="officialName"></label><label>Titular<input id="officialPerson"></label><label>Partido'+select(['',...party],'','id="officialParty"')+'</label><label>Situação'+select(['','Permanece','Novo titular'],'','id="officialStatus"')+'</label><label>Fonte oficial<input id="officialSource"></label><button id="officialAdd">Salvar registro oficial</button><p id="officialMessage" role="status"></p></div>'+
+    '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p><button class="realPublish" data-index="'+i+'">Publicar resultado</button></div>').join('')+'</div>';
+   by('officialAdd').onclick=async()=>{const name=by('officialName').value.trim();if(!name)return;const rec={n:name,a:'Manter',origin:'',person:by('officialPerson').value,party:by('officialParty').value,status:by('officialStatus').value,source:by('officialSource').value,structureConfirmed:true};try{const newState=Object.assign({},admin.state,{official:[...rows,rec]});await send('/api/state',{revision:admin.revision,state:newState},'PUT');await adminRefresh()}catch(e){statusLine('officialMessage',e.message)}};
+   by('resultados').onclick=async e=>{const b=e.target.closest('.realPublish');if(!b)return;if(!confirm('Publicar resultado em fonte oficial?'))return;try{await send('/api/publish',{revision:admin.revision,index:Number(b.dataset.index)});await adminRefresh();await loadRanking()}catch(error){statusLine('officialMessage',error.message)}};
+  }
+  if(by('editorial')){
+   by('editorial').innerHTML='<h1>Radar editorial</h1><div class="card form"><label>Ministério<input id="radarMinistryReal"></label><label>Nome<input id="radarPersonReal"></label><label>Fonte<input id="radarSourceReal"></label><label>Índice editorial (0–100)<input id="radarConfidenceReal" type="number" min="0" max="100"></label><button id="radarPublishReal">Adicionar</button><p id="radarEditorialMsg" role="status"></p></div><div id="radarAdminRows"></div>';
+   await loadRadar();
+   by('radarAdminRows').innerHTML=(radar.entries||[]).map((r,i)=>'<div class="card"><b>'+esc(r.person)+'</b> · '+esc(r.ministry)+' <button class="radarRemoveReal" data-index="'+i+'">Remover</button></div>').join('');
+   by('radarPublishReal').onclick=async()=>{const val=by('radarConfidenceReal').value.trim();try{await send('/api/radar',{action:'add',revision:radar.revision,ministry:by('radarMinistryReal').value,person:by('radarPersonReal').value,source:by('radarSourceReal').value,confidence:val===''?null:Number(val)});await adminRefresh()}catch(e){statusLine('radarEditorialMsg',e.message)}};
+   by('radarAdminRows').onclick=async e=>{const b=e.target.closest('.radarRemoveReal');if(!b)return;try{await send('/api/radar',{action:'remove',revision:radar.revision,index:Number(b.dataset.index)});await adminRefresh()}catch(e){statusLine('radarEditorialMsg',e.message)}};
+  }
+ }catch(e){if(by('admin'))by('admin').textContent='Erro de carregamento administrativo: '+e.message}
+}
+async function start(){
+ try{
+  const session=await api('/api/me');role=session.role||'participant';
+  setDashboard();
+  if(role==='admin'){document.querySelectorAll('[data-go="palpites"]').forEach(n=>n.style.display='none');await adminRefresh()}
+  else {document.querySelectorAll('[data-go="admin"],[data-go="resultados"],[data-go="bloqueios"],[data-go="editorial"]').forEach(n=>n.style.display='none');own=await api('/api/own');renderPredictions()}
+  await Promise.all([loadRanking(),loadRadar()]);
+  if(location.hash==='#inicio')goSafe('painel');
+ }catch(e){
+  if(/Entre na sua conta|HTTP 401/.test(e.message))gate();
+  else {gate();const n=by('realAuthError');if(n)n.textContent='Serviço indisponível: '+e.message}
+  await loadRadar();
+ }
+ const rules=by('regras');if(rules)rules.innerHTML+='<p><a href="/legal">Termos de uso e política de privacidade</a></p>';
+}
+start();
+})();

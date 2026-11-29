@@ -1,0 +1,32 @@
+"""GER-052-A: modular assets and FastAPI route use the original approved shell."""
+import unittest
+from fastapi.testclient import TestClient
+from app.main import app
+
+class FrontendIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client=TestClient(app)
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.close()
+    def test_modular_route_renders_approved_shell(self):
+        response=self.client.get('/v3')
+        self.assertEqual(response.status_code,200)
+        self.assertIn('Bolão da Esplanada',response.text)
+        self.assertIn('/v3-assets/css/variables.css',response.text)
+        self.assertIn('/v3-assets/js/v3-integration.js',response.text)
+        self.assertIn('id="palpites"',response.text)
+        self.assertIn('id="radar"',response.text)
+        self.assertIn('id="admin"',response.text)
+    def test_original_styles_and_functional_adapter(self):
+        for path,needle in [('/v3-assets/css/variables.css','--red'),
+                            ('/v3-assets/js/app.js','const nav='),
+                            ('/v3-assets/js/v3-integration.js','/api/own')]:
+            response=self.client.get(path)
+            self.assertEqual(response.status_code,200,path)
+            self.assertIn(needle,response.text)
+    def test_legacy_homepage_untouched(self):
+        r=self.client.get('/')
+        self.assertEqual(r.status_code,200)
+        self.assertIn('EDIÇÃO 2027',r.text)

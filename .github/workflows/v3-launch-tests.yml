@@ -5,6 +5,7 @@ on:
     branches:
       - release/v3.0-launch
       - fix/rc05-institutional
+      - release/v3.0-launch-candidate
   pull_request:
     branches:
       - main
