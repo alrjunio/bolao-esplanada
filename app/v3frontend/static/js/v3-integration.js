@@ -158,7 +158,9 @@ async function start(){
   if(role==='admin'){document.querySelectorAll('[data-go="palpites"]').forEach(n=>n.style.display='none');await adminRefresh()}
   else {document.querySelectorAll('[data-go="admin"],[data-go="resultados"],[data-go="bloqueios"],[data-go="editorial"]').forEach(n=>n.style.display='none');own=await api('/api/own');renderPredictions()}
   await Promise.all([loadRanking(),loadRadar()]);
-  if(location.hash==='#inicio')goSafe('painel');
+  const requested=location.hash.slice(1);
+  if(!requested || requested==='inicio' || !allowed.has(requested) || (role!=='admin' && ['admin','resultados','bloqueios','editorial'].includes(requested)))goSafe('painel');
+  else goSafe(requested);
  }catch(e){
   if(/Entre na sua conta|HTTP 401/.test(e.message))gate();
   else {gate();const n=by('realAuthError');if(n)n.textContent='Serviço indisponível: '+e.message}
