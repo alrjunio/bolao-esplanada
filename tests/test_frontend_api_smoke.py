@@ -175,6 +175,37 @@ class LaunchFrontendAPI(unittest.TestCase):
         self.assertEqual(after["bet"]["rows"][1]["person"],"Pessoa B")
         self.assertEqual(after["draft"]["rows"][0]["person"],"Pessoa A")
 
+    def test_admin_publishes_extras_and_finalizes_existing_competition(self):
+        administrator=TestClient(m.app)
+        try:
+            login=administrator.post("/api/login",json={
+                "nick":"local-test-admin","password":"local-admin-password-only"})
+            self.assertEqual(login.status_code,200,login.text)
+            current=administrator.get("/api/state").json()
+            state={"reference":["Educação"],"official":[{
+                "n":"Educação","a":"Manter","origin":"","person":"Pessoa oficial",
+                "party":"PT","status":"Novo titular","source":"Fonte sintética",
+                "structureConfirmed":True}],"locked":False,"final":False,
+                "total":1,"extras":{"0":1}}
+            saved=administrator.put("/api/state",json={
+                "revision":current["revision"],"state":state})
+            self.assertEqual(saved.status_code,200,saved.text)
+            published=administrator.post("/api/publish",json={
+                "revision":saved.json()["revision"],"index":0})
+            self.assertEqual(published.status_code,200,published.text)
+            extras=administrator.post("/api/publish",json={
+                "revision":published.json()["revision"],"extras":True})
+            self.assertEqual(extras.status_code,200,extras.text)
+            self.assertEqual(extras.json()["state"]["publishedExtras"]["0"],1)
+            final_state=extras.json()["state"]
+            closed=administrator.put("/api/state",json={
+                "revision":extras.json()["revision"],
+                "state":{**final_state,"final":True}})
+            self.assertEqual(closed.status_code,200,closed.text)
+            self.assertTrue(administrator.get("/api/state").json()["state"]["final"])
+        finally:
+            administrator.close()
+
     def test_modular_ui_and_adapter_assets(self):
         html=self.client.get("/v3")
         self.assertEqual(html.status_code,200,html.text)
