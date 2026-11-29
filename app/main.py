@@ -1,4 +1,4 @@
-import os, sqlite3, json, secrets, hashlib, time, re
+import os, sqlite3, json, secrets, hashlib, hmac, time, re
 from contextlib import contextmanager
 from fastapi import Request, Response
 from pathlib import Path
@@ -32,8 +32,61 @@ def connect():
     c.execute('CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, count INTEGER, since INTEGER)')
     c.commit()
     try:
-        with c: yield c
+        with c:
+            reconcile_deleted_accounts(c)
+            yield c
     finally: c.close()
+
+# HOM-INS-001/003: deletion ledger lives OUTSIDE the restorable application SQLite.
+# A separate private volume and stable HMAC secret must be provisioned by CHAT 02.
+def deletion_fingerprint(salt, password):
+    secret=os.getenv('DELETION_LEDGER_KEY','')
+    if len(secret)<32 or not salt or not password:
+        raise RuntimeError('Ledger secret or legacy account credentials unavailable')
+    return hmac.new(secret.encode(), (str(salt)+':'+str(password)).encode(), hashlib.sha256).hexdigest()
+
+def deletion_ledger():
+    path=os.getenv('DELETION_LEDGER_PATH','')
+    if not path or not os.path.isfile(path):
+        raise RuntimeError('Durable deletion ledger unavailable; reconciliation required')
+    # Never silently create an empty ledger after restoring a backup.
+    with sqlite3.connect('file:'+Path(path).resolve().as_posix()+'?mode=rw',uri=True,timeout=10) as ledger:
+        ledger.execute('CREATE TABLE IF NOT EXISTS tombstones (fingerprint TEXT PRIMARY KEY, created INTEGER NOT NULL)')
+        yield ledger
+
+def scrub_deleted_account(c, uid, nick):
+    # Do not keep full private bets inside historical audit JSON.
+    for audit_id,action,detail in c.execute('SELECT id,action,detail FROM audit').fetchall():
+        try: payload=json.loads(detail or '{}')
+        except (ValueError, TypeError): payload={}
+        if not isinstance(payload,dict): continue
+        belongs=(payload.get('uid')==uid or (payload.get('id')==uid and action.startswith('participant_')))
+        if belongs:
+            c.execute('DELETE FROM audit WHERE id=?',(audit_id,))
+    row=c.execute('SELECT state FROM game WHERE id=1').fetchone()
+    if row:
+        state=json.loads(row[0])
+        # Legacy pre-V3 entries carry nickname, not stable user ID.
+        players=state.get('players',[])
+        if isinstance(players,list):
+            state['players']=[p for p in players if not (isinstance(p,dict) and str(p.get('nick','')).casefold()==nick.casefold())]
+            if len(state['players'])!=len(players):
+                c.execute('UPDATE game SET state=?,revision=revision+1 WHERE id=1',(json.dumps(state,ensure_ascii=False),))
+    c.execute('DELETE FROM sessions WHERE uid=?',(uid,))
+    c.execute('DELETE FROM users WHERE id=?',(uid,))
+
+def reconcile_deleted_accounts(c):
+    # No ledger configured: legacy DB remains readable, but definitive purge is blocked.
+    if not os.getenv('DELETION_LEDGER_PATH'):
+        return 0
+    with next(deletion_ledger()) as ledger:
+        tombstones={r[0] for r in ledger.execute('SELECT fingerprint FROM tombstones')}
+    matched=0
+    for uid,nick,salt,password in c.execute('SELECT id,nick,salt,password FROM users').fetchall():
+        if salt and password and deletion_fingerprint(salt,password) in tombstones:
+            scrub_deleted_account(c,uid,nick)
+            matched+=1
+    return matched
 
 class Update(BaseModel):
     revision: int
@@ -62,6 +115,7 @@ class Login(BaseModel):
     nick:str
     password:str
     invite:str=''
+    ageConfirmed:bool=False
 
 def cookie(response,uid):
     token=secrets.token_urlsafe(32)
@@ -90,6 +144,7 @@ def legal():
 @app.post('/api/register')
 def register(body:Login,response:Response,request:Request):
     throttle(request, "register")
+    if body.ageConfirmed is not True: raise HTTPException(422,'Confirme que você tem 18 anos completos ou mais')
     nick=body.nick.strip(); invite=os.getenv('INVITE_CODE','')
     if not invite or not secrets.compare_digest(invite.encode(),body.invite.encode()): raise HTTPException(403,'Convite inválido')
     if not 2<=len(nick)<=60 or not 10<=len(body.password)<=128 or nick.casefold()==os.getenv('ADMIN_USER','admin').casefold(): raise HTTPException(422,'Apelido ou senha inválidos (mínimo 10 caracteres de senha)')
@@ -224,13 +279,23 @@ def manage(uid:int,body:dict):
         if action in mapping: c.execute('UPDATE users SET status=? WHERE id=?',(mapping[action],uid))
         elif action=='purge':
             if body.get('confirm')!='EXCLUIR' or not c.execute("SELECT 1 FROM users WHERE id=? AND status='deleted'",(uid,)).fetchone(): raise HTTPException(409,'Exclua logicamente primeiro e confirme')
-            c.execute('DELETE FROM users WHERE id=?',(uid,))
+            record=c.execute('SELECT nick,salt,password FROM users WHERE id=?',(uid,)).fetchone()
+            if not record: raise HTTPException(404,'Conta inexistente')
+            fingerprint=deletion_fingerprint(record[1],record[2])
+            # Persist tombstone before committing deletion: after a crash,
+            # reconciliation removes the account on the next database access.
+            with next(deletion_ledger()) as ledger:
+                ledger.execute('INSERT OR IGNORE INTO tombstones VALUES(?,?)',(fingerprint,int(time.time())))
+            scrub_deleted_account(c,uid,record[0])
         elif action=='password':
             pw=body.get('password','')
             if not isinstance(pw,str) or not 10<=len(pw)<=128: raise HTTPException(422,'Senha de 10 a 128 caracteres')
             salt=secrets.token_hex(16);c.execute('UPDATE users SET salt=?,password=? WHERE id=?',(salt,digest(pw,salt),uid))
         else: raise HTTPException(422,'Ação inválida')
-        c.execute('DELETE FROM sessions WHERE uid=?',(uid,));audit(c,'participant_'+action,{'id':uid})
+        c.execute('DELETE FROM sessions WHERE uid=?',(uid,))
+        if action=='purge':
+            audit(c,'participant_purge',{'deleted':True})
+        else: audit(c,'participant_'+action,{'id':uid})
     return {'ok':True}
 
 @app.post('/api/publish',dependencies=[Depends(admin)])
