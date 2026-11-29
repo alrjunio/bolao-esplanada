@@ -117,8 +117,29 @@ function renderPredictions(){
   const extras={};document.querySelectorAll('.realExtra').forEach(el=>{if(el.value.trim()!=='')extras[el.dataset.extra]=Number(el.value)});
   return {nick:s.nick,total:Number(by('realTotal').value||40),rows,extras};
  }
- async function persist(bet){
-  try{const state=collect();const r=await send('/api/own',{revision:own.revision,state:{draft:state,bet:bet?state:(own.state.bet||null)}},'PUT');own.revision=r.revision;own.state.draft=state;if(bet)own.state.bet=state;statusLine('realStatus',bet?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.')}catch(e){statusLine('realStatus',e.message)}
+ async function persist(register){
+  if(predictionsBusy)return;
+  predictionsBusy=true;
+  by('realSave').disabled=true;by('realBet').disabled=true;
+  try{
+   const state=collect(),previousDraft=own.state.draft||{},previousBet=own.state.bet||{};
+   const frozenRows=original=>(original.rows||[]).filter(r=>frozen.has(norm(r.n))).map(r=>JSON.stringify(r)).sort();
+   const assemble=(original)=>{
+    const allowedRows=state.rows.filter(r=>!frozen.has(norm(r.n)));
+    const exactFrozen=(original.rows||[]).filter(r=>frozen.has(norm(r.n)));
+    const result={...state,rows:[...allowedRows,...exactFrozen]};
+    if(s.extrasLocked){result.total=original.total??40;result.extras=original.extras||{}}
+    return result;
+   };
+   const draft=assemble(previousDraft);
+   const registered=register?assemble(previousBet):own.state.bet||null;
+   const r=await send('/api/own',{revision:own.revision,state:{draft,bet:registered}},'PUT');
+   own.revision=r.revision;own.state.draft=draft;if(register)own.state.bet=registered;
+   statusLine('realStatus',register?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.');
+  }catch(e){
+   statusLine('realStatus',e.message);
+   if(/Recarregue|bloquead|Rodada encerrada/.test(e.message))own=await api('/api/own').catch(()=>own);
+  }finally{predictionsBusy=false;by('realSave').disabled=false;by('realBet').disabled=Boolean(s.locked)}
  }
  by('realSave').onclick=()=>persist(false);
  by('realBet').onclick=()=>persist(true);
