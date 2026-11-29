@@ -139,9 +139,28 @@ async function adminRefresh(){
   if(by('admin')){
    by('admin').innerHTML='<div class="hero"><h1>Central administrativa</h1><p>Temporada 2027</p></div>'+
     '<div class="grid two"><button class="card tile" data-go="resultados">Resultados oficiais</button><button class="card tile" data-go="bloqueios">Bloqueios ministeriais</button><button class="card tile" data-go="editorial">Radar editorial</button></div>'+
-    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><p id="adminMessage" role="status"></p>';
+    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
    by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
    by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
+   const loadCustom=async()=>{try{
+    const items=await api('/api/custom-ministries');
+    by('realCustomMinistries').innerHTML=items.map((item,i)=>'<div class="spread" data-custom="'+i+'"><span>'+esc(item.name)+(item.locked?' · Bloqueado':'')+'</span>'+(item.inOfficial?'Conferido':'<button type="button" data-add="'+i+'">Adicionar à conferência</button>')+'</div>').join('')||'<small>Nenhuma sugestão disponível.</small>';
+    by('realCustomMinistries').onclick=async e=>{const btn=e.target.closest('[data-add]');if(!btn)return;const item=items[Number(btn.dataset.add)];if(!item||item.inOfficial)return;
+      const current=await api('/api/state');const g=current.state||{};const official=g.official||[];
+      if(official.some(r=>norm(r.n)===norm(item.name))){statusLine('realCustomMessage','A pasta já está na conferência.');return}
+      try{await send('/api/state',{revision:current.revision,state:{...g,official:[...official,{n:item.name,a:'Criar',origin:'',person:'',party:'',status:'',source:'',structureConfirmed:false}]}},'PUT');await adminRefresh()}catch(err){statusLine('realCustomMessage',err.message)}
+    };
+   }catch(err){statusLine('realCustomMessage',err.message)}};
+   const loadReview=async()=>{try{
+    const items=await api('/api/name-review');
+    by('realNameReview').innerHTML=items.map((item,i)=>'<div class="spread"><span>'+esc(item.pasta)+' · '+esc(item.name)+' → '+esc(item.official)+'</span><button type="button" data-review="'+i+'">'+(item.approved?'Revogar':'Confirmar equivalência')+'</button></div>').join('')||'<small>Nenhuma divergência para revisão.</small>';
+    by('realNameReview').onclick=async e=>{const btn=e.target.closest('[data-review]');if(!btn)return;const item=items[Number(btn.dataset.review)];if(!item)return;if(!confirm('Confirmar revisão de nome?'))return;
+      try{await send('/api/name-review',{...item,approve:!item.approved});await loadReview()}catch(err){statusLine('realReviewMessage',err.message)}
+    };
+   }catch(err){statusLine('realReviewMessage',err.message)}};
+   by('realRefreshCustom').onclick=loadCustom;
+   by('realRefreshReview').onclick=loadReview;
+   await Promise.all([loadCustom(),loadReview()]);
   }
   const state=admin.state||{},rows=state.official||[];
   if(by('bloqueios')){
