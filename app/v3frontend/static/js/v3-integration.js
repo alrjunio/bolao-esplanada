@@ -87,7 +87,7 @@ function currentBets(){
  const rows=(source.rows||[]).map(cleanRow);
  const canonical=(s.bet&&s.bet.rows)||[];
  const existing=new Set(rows.map(r=>norm(r.n)));
- for(const r of canonical)if(!existing.has(norm(r.n)))rows.push(cleanRow(r));
+ for(const r of canonical){const k=norm(r.n);if(!existing.has(k)){rows.push(cleanRow(r));existing.add(k)}}
  const present=new Set(rows.map(r=>norm(r.n)));
  const frozen=new Set((s.lockedPastas||[]).map(norm));
  const seed=(s.reference&&s.reference.length?s.reference:fallback);
@@ -114,6 +114,7 @@ function renderPredictions(){
   for(const previous of lockedRows){const at=rows.findIndex(r=>norm(r.n)===norm(previous.n));if(at<0)rows.push(cleanRow(previous));else rows[at]=cleanRow(previous)}
   const seen=new Set();for(const row of rows){const key=norm(row.n);if(seen.has(key))throw Error('Não repita ministérios.');seen.add(key)}
   if(rows.length>200)throw Error('Limite de 200 registros excedido.');
+  if(!rows.length)throw Error('Informe ao menos um ministério para salvar.');
   const extras={};document.querySelectorAll('.realExtra').forEach(el=>{if(el.value.trim()!=='')extras[el.dataset.extra]=Number(el.value)});
   return {nick:s.nick,total:Number(by('realTotal').value||40),rows,extras};
  }
@@ -123,7 +124,7 @@ function renderPredictions(){
   by('realSave').disabled=true;by('realBet').disabled=true;
   try{
    const state=collect(),previousDraft=own.state.draft||{},previousBet=own.state.bet||{};
-   const frozenRows=original=>(original.rows||[]).filter(r=>frozen.has(norm(r.n))).map(r=>JSON.stringify(r)).sort();
+   // Each record (draft versus registered bet) has independent frozen state.
    const assemble=(original)=>{
     const allowedRows=state.rows.filter(r=>!frozen.has(norm(r.n)));
     const exactFrozen=(original.rows||[]).filter(r=>frozen.has(norm(r.n)));
