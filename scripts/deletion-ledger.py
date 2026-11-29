@@ -20,7 +20,7 @@ def config():
     db=Path(os.getenv('DB_PATH','data/bolao.sqlite3')).resolve()
     if not path or len(key)<32: raise RuntimeError('Provide private DELETION_LEDGER_PATH and long DELETION_LEDGER_KEY')
     ledger=Path(path).resolve()
-    if ledger==db or ledger.parent==db.parent:
+    if ledger==db or ledger==db.parent or db.parent in ledger.parents:
         raise RuntimeError('Deletion ledger must be outside the restorable database directory')
     return ledger
 
@@ -38,6 +38,7 @@ def main():
         path.chmod(0o600)
         with sqlite3.connect(path) as db:
             db.execute('CREATE TABLE tombstones (fingerprint TEXT PRIMARY KEY, created INTEGER NOT NULL)')
+            db.execute('CREATE TABLE credential_lineage (prior TEXT PRIMARY KEY, successor TEXT NOT NULL)')
         print('DELETION_LEDGER_INITIALIZED')
         return
     if not path.is_file(): raise RuntimeError('Missing deletion ledger: stop deployment and recover original ledger')
