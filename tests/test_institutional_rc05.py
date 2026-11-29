@@ -55,6 +55,8 @@ class InstitutionalCorrections(unittest.TestCase):
             m.Login(nick='Adult',password='example-valid-password',
                     ageConfirmed='yes')
         self.assertEqual(self.register('Adult',True)['role'],'participant')
+        with m.connect() as c:
+            self.assertGreater(c.execute("SELECT age_confirmed_at FROM users WHERE nick='Adult'").fetchone()[0],0)
 
     def test_purge_scrubs_bet_history_and_legacy_players(self):
         self.register('RemoveMe',True)
@@ -84,6 +86,9 @@ class InstitutionalCorrections(unittest.TestCase):
         self.register('OldUser',True)
         self.register('KeepUser',True)
         old_backup=Path(self.tmp.name)/'old.sqlite3'
+        with m.connect() as c:
+            doomed=c.execute("SELECT id FROM users WHERE nick='OldUser'").fetchone()[0]
+            c.execute('INSERT INTO sessions VALUES(?,?,?)',('historic-session',doomed,9999999999))
         with sqlite3.connect(m.DB) as src, sqlite3.connect(old_backup) as dst:
             src.backup(dst)
         with m.connect() as c:
@@ -95,6 +100,7 @@ class InstitutionalCorrections(unittest.TestCase):
         with m.connect() as c:
             self.assertEqual(c.execute('SELECT nick FROM users ORDER BY nick').fetchall(),[('KeepUser',)])
             self.assertEqual(c.execute('PRAGMA integrity_check').fetchone()[0],'ok')
+            self.assertIsNone(c.execute("SELECT uid FROM sessions WHERE token='historic-session'").fetchone())
 
     def test_missing_required_ledger_fails_closed(self):
         self.ledger.unlink()
