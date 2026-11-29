@@ -101,6 +101,43 @@ class LaunchFrontendAPI(unittest.TestCase):
             self.assertEqual(public.json()["entries"][0]["confidence"],45)
         finally: admin.close()
 
+    def test_custom_ministries_and_name_review_reach_real_admin_apis(self):
+        self.register()
+        bet={"nick":"IntegrationTest","total":2,"extras":{},"rows":[
+            {"n":"Educação","a":"Manter","origin":"","person":"Mara",
+             "party":"PT","status":"Novo titular"},
+            {"n":"Ministério Digital","a":"Criar","origin":"","person":"Teste",
+             "party":"PT","status":"Novo titular"}]}
+        current=self.client.get("/api/own").json()
+        stored=self.client.put("/api/own",json={"revision":current["revision"],
+                  "state":{"draft":bet,"bet":bet}})
+        self.assertEqual(stored.status_code,200,stored.text)
+        administrator=TestClient(m.app)
+        try:
+            login=administrator.post("/api/login",json={"nick":"local-test-admin",
+                                                        "password":"local-admin-password-only"})
+            self.assertEqual(login.status_code,200,login.text)
+            custom=administrator.get("/api/custom-ministries")
+            self.assertEqual(custom.status_code,200,custom.text)
+            self.assertIn("Ministério Digital",[r["name"] for r in custom.json()])
+            initial=administrator.get("/api/state").json()
+            g={"reference":["Educação"],"official":[{
+                "n":"Educação","a":"Manter","origin":"","person":"Maria",
+                "party":"PT","status":"Novo titular","source":"DOU — exemplo",
+                "structureConfirmed":True}],"locked":False,"final":False}
+            write=administrator.put("/api/state",json={"revision":initial["revision"],"state":g})
+            self.assertEqual(write.status_code,200,write.text)
+            pub=administrator.post("/api/publish",json={"revision":write.json()["revision"],"index":0})
+            self.assertEqual(pub.status_code,200,pub.text)
+            differences=administrator.get("/api/name-review")
+            self.assertEqual(differences.status_code,200,differences.text)
+            match=next(r for r in differences.json() if r["name"]=="Mara")
+            self.assertFalse(match["approved"])
+            approved=administrator.post("/api/name-review",json={**match,"approve":True})
+            self.assertEqual(approved.status_code,200,approved.text)
+        finally:
+            administrator.close()
+
     def test_modular_ui_and_adapter_assets(self):
         html=self.client.get("/v3")
         self.assertEqual(html.status_code,200,html.text)
