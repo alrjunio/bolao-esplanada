@@ -155,8 +155,8 @@ def write(update:Update):
         if old and old.get('final'):
             raise HTTPException(409,'Apuração finalizada')
         if old and old.get('locked') and not state.get('locked'): raise HTTPException(409,'Rodada encerrada não pode ser reaberta')
-        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar'):
-            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar') else False if k=='extrasLocked' else {})
+        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory'):
+            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory') else False if k=='extrasLocked' else {})
         if state.get('final') and not (old or {}).get('final'):
             validate_final(state); state['locked']=True; state['extrasLocked']=True
         # Participant bets are never overwritten by the administrative snapshot.
@@ -451,42 +451,104 @@ def custom_ministries():
 
 @app.get('/api/radar')
 def get_radar():
-    """Only editorial entries; never includes individual participant guesses."""
+    """Editorial-only Radar. A dated history starts at the first V3.1 write."""
     with connect() as c:
         revision,g=game(c)
-        return {'revision':revision,'entries':(g or {}).get('radar',[])}
+        state=g or {}
+        entries=state.get('radar',[])
+        history=state.get('radarHistory',[])
+        return {'revision':revision,'entries':entries,'history':history}
+
+
+def _radar_url(value):
+    """Only ordinary HTTPS article URLs; no embedded markup or script URLs."""
+    from urllib.parse import urlsplit
+    if not isinstance(value,str) or len(value)>1000:
+        raise HTTPException(422,'Link jornalístico inválido')
+    if not value.strip():
+        return ''
+    url=value.strip()
+    try:
+        parsed=urlsplit(url)
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422,'A fonte deve usar endereço HTTPS válido')
+    return url
+
 
 @app.post('/api/radar',dependencies=[Depends(admin)])
 def edit_radar(body:dict):
-    """Manual editorial radar, versioned with the existing game state."""
+    """Versioned editorial edits, preserving legacy quotes and append-only history."""
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         revision,g=game(c)
         if g is None or body.get('revision')!=revision:
             raise HTTPException(409,'Recarregue o Radar antes de alterar')
         entries=list(g.get('radar',[]))
-        if body.get('action')=='add':
+        history=list(g.get('radarHistory',[]))
+        action=body.get('action')
+        now=int(time.time())
+        if action in ('add','update'):
             name=body.get('ministry'); person=body.get('person'); source=body.get('source')
             confidence=body.get('confidence')
+            headline=body.get('headline','')
+            published_at=body.get('publishedAt','')
+            article_url=body.get('url','')
+            category=body.get('category','speculation')
             if (not all(isinstance(v,str) and 1<=len(v.strip())<=300 for v in (name,person,source))
                     or type(confidence) is not int or not 0<=confidence<=100
-                    or len(entries)>=100):
-                raise HTTPException(422,'Informe pasta, nome, fonte e índice entre 0 e 100')
-            entries.append(dict(ministry=name.strip(),person=person.strip(),
-                                source=source.strip(),confidence=confidence,
-                                updatedAt=int(time.time())))
-        elif body.get('action')=='remove':
+                    or not isinstance(headline,str) or len(headline)>300
+                    or not isinstance(published_at,str) or len(published_at)>10
+                    or category not in ('speculation','official')):
+                raise HTTPException(422,'Informe pasta, nome, fonte, categoria e índice entre 0 e 100')
+            article_url=_radar_url(article_url)
+            if published_at:
+                from datetime import date
+                try:
+                    if date.fromisoformat(published_at).isoformat()!=published_at: raise ValueError()
+                except ValueError: raise HTTPException(422,'Data de publicação inválida')
+            if action=='add':
+                if len(entries)>=100: raise HTTPException(422,'Limite editorial de 100 registros')
+                item_id=secrets.token_hex(12)
+                previous=None
+            else:
+                index=body.get('index')
+                if type(index) is not int or not 0<=index<len(entries):
+                    raise HTTPException(422,'Registro inválido')
+                previous=entries[index]
+                item_id=previous.get('id') or secrets.token_hex(12)
+            record=dict(id=item_id,ministry=name.strip(),person=person.strip(),
+                        source=source.strip(),headline=headline.strip(),
+                        publishedAt=published_at,url=article_url,category=category,confidence=confidence,
+                        updatedAt=now)
+            if previous is None: entries.append(record)
+            else: entries[index]={**previous,**record}
+            # Do not manufacture history for pre-V3.1 entries.
+            history.append(dict(id=item_id,ts=now,action=action,
+                                ministry=record['ministry'],person=record['person'],
+                                confidence=confidence,category=category,
+                                source=record['source'],headline=record['headline'],
+                                publishedAt=record['publishedAt'],url=record['url']))
+        elif action=='remove':
             index=body.get('index')
             if type(index) is not int or not 0<=index<len(entries):
                 raise HTTPException(422,'Registro inválido')
-            entries.pop(index)
+            removed=entries.pop(index)
+            history.append(dict(id=removed.get('id') or secrets.token_hex(12),
+                                ts=now,action='remove',
+                                ministry=removed.get('ministry',''),
+                                person=removed.get('person',''),
+                                confidence=removed.get('confidence'),
+                                category=removed.get('category','speculation')))
         else:
             raise HTTPException(422,'Ação inválida')
         g['radar']=entries
-        audit(c,'radar_'+body['action'],{'count':len(entries)})
+        g['radarHistory']=history
+        audit(c,'radar_'+action,{'count':len(entries)})
         c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
                   (revision+1,json.dumps(g,ensure_ascii=False)))
-    return {'revision':revision+1,'entries':entries}
+    return {'revision':revision+1,'entries':entries,'history':history}
 
 # GER-052-A — modular official layout kept independent from RC-04 homepage.
 from fastapi.staticfiles import StaticFiles
