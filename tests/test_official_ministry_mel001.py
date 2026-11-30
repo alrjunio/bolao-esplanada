@@ -114,14 +114,15 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(revoked.status_code,200,revoked.text)
 
     def test_equivalent_names_score_once_with_no_scoring_engine_changes(self):
-        self.save_official('Segurança Pública')
-        self.publish_official()
+        # Register before publishing: published ministries become locked.
         self.register_bet('PlayerTwo',[
             self.row('Segurança Pública'),
             self.row('Secretaria de Seguranca Publica'),
             self.row('Justiça e Segurança')])
+        self.save_official('Segurança Pública')
+        self.publish_official()
         before=self.admin.get('/api/state').json()
-        # Accent-only differences already normalize to same canonical key.
+        # A distinct alternative name requires an explicit admin equivalence.
         aliases=[m.norm('Secretaria de Seguranca Publica')]
         state=before['state']
         state['published'][0]['ministryAliases']=aliases
