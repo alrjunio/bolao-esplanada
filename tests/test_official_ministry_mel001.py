@@ -81,12 +81,12 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(rows[0]['origin'],'Justiça')
 
     def test_ministry_review_requires_explicit_approval_and_preserves_original_bet(self):
-        self.register_bet('PlayerOne',[self.row('Secretaria de Seguranca Publica')])
+        self.register_bet('PlayerOne',[self.row('Secretaria Estadual de Seguranca Publica')])
         self.save_official('Secretaria de Segurança Pública')
         self.publish_official()
         proposed=self.admin.get('/api/ministry-review')
         self.assertEqual(proposed.status_code,200,proposed.text)
-        candidate=next(x for x in proposed.json() if x['name']=='Secretaria de Seguranca Publica')
+        candidate=next(x for x in proposed.json() if x['name']=='Secretaria Estadual de Seguranca Publica')
         self.assertFalse(candidate['approved'])
         before=self.client.get('/api/ranking')
         self.assertIn(before.status_code,(401,403))  # participant login required
@@ -94,23 +94,23 @@ class OfficialMinistryTests(unittest.TestCase):
         approved=self.admin.post('/api/ministry-review',json={
             'revision':state['revision'],
             'official':'Secretaria de Segurança Pública',
-            'name':'Secretaria de Seguranca Publica','approve':True})
+            'name':'Secretaria Estadual de Seguranca Publica','approve':True})
         self.assertEqual(approved.status_code,200,approved.text)
         with m.connect() as db:
             raw=db.execute("SELECT bet FROM users WHERE nick='PlayerOne'").fetchone()[0]
-        self.assertEqual(m.json.loads(raw)['rows'][0]['n'],'Secretaria de Seguranca Publica')
-        self.assertIn(m.norm('Secretaria de Seguranca Publica'),
+        self.assertEqual(m.json.loads(raw)['rows'][0]['n'],'Secretaria Estadual de Seguranca Publica')
+        self.assertIn(m.norm('Secretaria Estadual de Seguranca Publica'),
                       self.admin.get('/api/state').json()['state']['published'][0]['ministryAliases'])
         fresh=self.admin.get('/api/state').json()
         stale=self.admin.post('/api/ministry-review',json={
             'revision':state['revision'],
             'official':'Secretaria de Segurança Pública',
-            'name':'Secretaria de Seguranca Publica','approve':False})
+            'name':'Secretaria Estadual de Seguranca Publica','approve':False})
         self.assertEqual(stale.status_code,409)
         revoked=self.admin.post('/api/ministry-review',json={
             'revision':fresh['revision'],
             'official':'Secretaria de Segurança Pública',
-            'name':'Secretaria de Seguranca Publica','approve':False})
+            'name':'Secretaria Estadual de Seguranca Publica','approve':False})
         self.assertEqual(revoked.status_code,200,revoked.text)
 
     def test_equivalent_names_score_once_with_no_scoring_engine_changes(self):
@@ -118,16 +118,16 @@ class OfficialMinistryTests(unittest.TestCase):
         self.publish_official()
         self.register_bet('PlayerTwo',[
             self.row('Segurança Pública'),
-            self.row('Seguranca Publica'),
+            self.row('Secretaria de Seguranca Publica'),
             self.row('Justiça e Segurança')])
         before=self.admin.get('/api/state').json()
         # Accent-only differences already normalize to same canonical key.
-        aliases=[m.norm('Seguranca Publica')]
+        aliases=[m.norm('Secretaria de Seguranca Publica')]
         state=before['state']
         state['published'][0]['ministryAliases']=aliases
         # Local in-memory scoring view only; no persisted bet mutation.
         bet={'rows':[self.row('Segurança Pública'),
-                     self.row('Seguranca Publica'),
+                     self.row('Secretaria de Seguranca Publica'),
                      self.row('Justiça e Segurança')],'total':2,'extras':{}}
         resolved=m.canonical_bet_for_scoring(bet,state)
         self.assertEqual(len([r for r in resolved['rows']
