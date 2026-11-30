@@ -393,7 +393,17 @@ def propose_ministry(body:dict,uid=Depends(session)):
 def pending_ministry_proposals():
     with connect() as c:
         _,g=game(c)
-        return (g or {}).get('ministryProposals',[])
+        g=g or {}
+        from difflib import SequenceMatcher
+        candidates=g.get('official',[])+g.get('published',[])
+        output=[]
+        for item in g.get('ministryProposals',[]):
+            name=norm(item.get('name'))
+            matches=sorted((dict(official=x.get('n',''),
+                                 similarity=round(100*SequenceMatcher(None,name,norm(x.get('n'))).ratio()))
+                            for x in candidates),key=lambda x:-x['similarity'])
+            output.append({**item,'suggestions':matches[:5]})
+        return output
 
 
 @app.post('/api/ministry-proposal-review',dependencies=[Depends(admin)])
@@ -485,8 +495,10 @@ def review_ministry(body:dict):
         existing={norm(r.get('n')) for (raw,) in c.execute(
             "SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"
         ) for r in json.loads(raw).get('rows',[])}
-        if alias not in existing:
-            raise HTTPException(422,'Denominação não encontrada em palpites registrados')
+        proposals=g.get('ministryProposals',[])
+        proposal=next((p for p in proposals if norm(p.get('name'))==alias),None)
+        if alias not in existing and not (proposal and proposal.get('status')=='pending'):
+            raise HTTPException(422,'Denominação não encontrada em palpites ou solicitações pendentes')
         if alias!=official:
             # One participant denomination cannot count toward two distinct ministries.
             collision=[r.get('n') for r in g.get('official',[])+g.get('published',[])
@@ -510,6 +522,8 @@ def review_ministry(body:dict):
         # immutable for participants. Revocation never reopens published locks.
         if approve and published:
             g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
+        if proposal and proposal.get('status')=='pending':
+            proposal['status']='approved-alias' if approve else 'rejected'
         audit(c,'ministry_review',{'official':official,'alias':alias,'approve':approve})
         c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
                   (revision+1,json.dumps(g,ensure_ascii=False)))
