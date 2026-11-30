@@ -440,18 +440,26 @@ async function adminRefresh(){
      by('realMinistryProposals').innerHTML=list.map((item,i)=>
       '<div class="card"><b>'+esc(item.name)+'</b><p>'+esc(item.status)+'</p>'+
       (item.status==='pending'?'<div class="spread"><button type="button" data-proposal-distinct="'+i+'">Confirmar pasta distinta</button>'+
-       '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div>':'')+'</div>').join('')||
+       '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div>'+
+       '<label>Possível equivalência (somente sugestão)<select data-proposal-target="'+i+'"><option value="">Escolha a pasta oficial</option>'+
+       (item.suggestions||[]).map(x=>'<option value="'+esc(x.official)+'">'+esc(x.official)+' · similaridade '+x.similarity+'%</option>').join('')+
+       '</select></label><button type="button" data-proposal-alias="'+i+'">Confirmar equivalência selecionada</button>':'')+'</div>').join('')||
       '<p class="muted">Nenhuma solicitação cadastrada.</p>';
      by('realMinistryProposals').onclick=async event=>{
-      const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject]');
+      const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject],[data-proposal-alias]');
       if(!button)return;
       const approve=button.hasAttribute('data-proposal-distinct');
-      const index=Number(approve?button.dataset.proposalDistinct:button.dataset.proposalReject),item=list[index];
-      if(!item||!confirm((approve?'Reconhecer como distinta':'Rejeitar')+' a pasta '+item.name+'?'))return;
+      const alias=button.hasAttribute('data-proposal-alias');
+      const index=Number(approve?button.dataset.proposalDistinct:alias?button.dataset.proposalAlias:button.dataset.proposalReject),item=list[index];
+      if(!item)return;
+      const target=alias?by('realMinistryProposals').querySelector('[data-proposal-target="'+index+'"]')?.value:'';
+      if(alias&&!target){statusLine('realMinistryProposalsMessage','Selecione a pasta oficial para confirmar a equivalência.');return}
+      if(!confirm((alias?'Vincular a '+target:approve?'Reconhecer como distinta':'Rejeitar')+' a denominação '+item.name+'?'))return;
       button.disabled=true;
       try{
        const snapshot=await api('/api/state');
-       await send('/api/ministry-proposal-review',{revision:snapshot.revision,name:item.name,decision:approve?'distinct':'reject'});
+       if(alias)await send('/api/ministry-review',{revision:snapshot.revision,official:target,name:item.name,approve:true});
+       else await send('/api/ministry-proposal-review',{revision:snapshot.revision,name:item.name,decision:approve?'distinct':'reject'});
        await loadMinistryProposals();
        statusLine('realMinistryProposalsMessage','Decisão administrativa registrada.');
       }catch(error){statusLine('realMinistryProposalsMessage',error.message)}
