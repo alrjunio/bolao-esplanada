@@ -173,6 +173,60 @@ def own(uid=Depends(session)):
         _,g=game(c); g=g or {}; nick,rev,draft,bet=c.execute('SELECT nick,revision,draft,bet FROM users WHERE id=?',(uid,)).fetchone()
         return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'), 'locked':g.get('locked',False),'lockedPastas':g.get('lockedPastas',[]),'extrasLocked':g.get('extrasLocked',False),'draft':json.loads(draft) if draft else None,'bet':json.loads(bet) if bet else None,'initialized':bool(g.get('reference'))}}
 
+def _ministry_known_names(g):
+    """Names that may be used in newly submitted guesses; never infer aliases."""
+    names={norm(x) for x in g.get('reference',[]) if norm(x)}
+    names|={norm(x) for x in g.get('ministryApprovedDistinct',[]) if norm(x)}
+    for official in g.get('official',[])+g.get('published',[]):
+        names.add(norm(official.get('n')))
+        names.update(norm(x) for x in official.get('ministryAliases',[]) if norm(x))
+    return names
+
+
+def _ministry_locked_names(g):
+    """Compute the active lock closure using ALL published names and aliases."""
+    frozen={norm(x) for x in g.get('lockedPastas',[]) if norm(x)}
+    for official in g.get('published',[]):
+        frozen.add(norm(official.get('n')))
+        frozen.update(norm(x) for x in official.get('ministryAliases',[]) if norm(x))
+    return frozen
+
+
+def _ministry_row_protected(row, locked):
+    return norm(row.get('n')) in locked or norm(row.get('origin')) in locked
+
+
+def _validate_ministry_bet_transition(g, new, old):
+    """Fail closed on direct API edits, alias re-creation and structural bypass."""
+    known=_ministry_known_names(g)
+    locked=_ministry_locked_names(g)
+    old_rows=old.get('rows',[]) if isinstance(old,dict) else []
+    new_rows=new.get('rows',[]) if isinstance(new,dict) else []
+    old_protected=[json.dumps(row,sort_keys=True,ensure_ascii=False) for row in old_rows
+                   if _ministry_row_protected(row,locked)]
+    new_protected=[json.dumps(row,sort_keys=True,ensure_ascii=False) for row in new_rows
+                   if _ministry_row_protected(row,locked)]
+    if sorted(old_protected)!=sorted(new_protected):
+        raise HTTPException(409,'Pasta bloqueada ou estrutura relacionada: alterações não permitidas')
+    # A new structural row must never name a protected origin. This also
+    # forbids changing a pre-existing row to point at a locked origin.
+    for row in new_rows:
+        name=norm(row.get('n'))
+        if not name:
+            continue  # Kept for non-strict drafts already handled by validate_bet.
+        if name in known:
+            continue
+        # Old, unresolved guesses remain byte-for-byte intact. They cannot be
+        # silently renamed, duplicated or edited, including through draft writes.
+        signature=json.dumps(row,sort_keys=True,ensure_ascii=False)
+        if any(signature==json.dumps(x,sort_keys=True,ensure_ascii=False)
+               for x in old_rows):
+            continue
+        raise HTTPException(409,'Nova denominação ministerial exige conferência administrativa prévia')
+    # If the proposed name is an already known alias of a locked ministry,
+    # the protected-row multiset check above blocks its creation as well.
+
+
 @app.put('/api/own')
 def save_own(update:Update,uid=Depends(session)):
     if uid==0: raise HTTPException(403,'Use administração')
@@ -193,9 +247,7 @@ def save_own(update:Update,uid=Depends(session)):
         for new, previous in ((d,old_d),(bet,old_b)):
             prior=json.loads(previous) if previous else {}
             new=new or {}
-            frozen=set(g.get('lockedPastas',[]))
-            def frozen_rows(x): return sorted([json.dumps(r,sort_keys=True) for r in x.get('rows',[]) if norm(r.get('n')) in frozen])
-            if frozen_rows(new)!=frozen_rows(prior): raise HTTPException(409,'Pasta bloqueada: recarregue e preserve os palpites existentes')
+            _validate_ministry_bet_transition(g,new,prior)
             if g.get('extrasLocked') and (new.get('extras',{})!=prior.get('extras',{}) or str(new.get('total',40))!=str(prior.get('total',40))): raise HTTPException(409,'Palpites extras e total bloqueados')
         identity=c.execute('SELECT account_uuid FROM users WHERE id=?',(uid,)).fetchone()[0]
         audit(c,'bet_update',{'uid':uid,'account_uuid':identity,'previous':json.loads(old_b) if old_b else None,'bet':bet})
