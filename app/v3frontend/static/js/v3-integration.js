@@ -88,36 +88,85 @@ async function loadRanking(){
   if(confirmations)confirmations.innerHTML='<h1>Últimas confirmações</h1><div class="stack">'+(rank.published||[]).map(r=>'<div class="card"><h3>'+esc(r.n)+'</h3><p>'+esc(r.person||'Aguardando titular')+'</p><small>'+esc(r.source||'Fonte não informada')+'</small></div>').join('')+'</div>';
  }catch(e){n.innerHTML='<h1>Ranking geral</h1><p role="status">'+esc(e.message)+'</p>'}
 }
+function radarTimestamp(ts){
+ return Number.isFinite(Number(ts))&&Number(ts)>0?
+  new Date(Number(ts)*1000).toLocaleString('pt-BR',{dateStyle:'short',timeStyle:'short'}):'Sem registro de atualização';
+}
+function radarHistory(entry){
+ const history=(radar?.history||[]).filter(e=>e.id&&entry.id&&e.id===entry.id&&e.action!=='remove');
+ return history.sort((a,b)=>a.ts-b.ts);
+}
+function radarChart(entry){
+ const history=radarHistory(entry), points=history.filter(x=>Number.isFinite(x.confidence));
+ if(points.length<2)return '<p class="muted">Sem histórico suficiente para gráfico de evolução.</p>';
+ const w=290,h=98,left=12,top=9,span=w-24,height=h-18;
+ const start=points[0].ts,end=points[points.length-1].ts;
+ const xy=points.map((p,i)=>[left+(end>start?(p.ts-start)/(end-start):i/(points.length-1))*span,top+(100-p.confidence)*height/100]);
+ const path=xy.map(([x,y],i)=>(i?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)).join(' ');
+ return '<svg viewBox="0 0 '+w+' '+h+'" role="img" aria-label="Evolução percentual de '+esc(entry.person)+'"><path d="'+path+'" fill="none" stroke="currentColor" stroke-width="2.5"/>'+
+  xy.map(([x,y])=>'<circle cx="'+x.toFixed(1)+'" cy="'+y.toFixed(1)+'" r="3" fill="currentColor"/>').join('')+'</svg>'+
+  '<small>'+points.length+' atualizações registradas desde '+radarTimestamp(start)+'</small>';
+}
+function radarShare(entry){
+ const status=entry.category==='official'?'Confirmação oficial':'Cotação editorial (especulação)';
+ const message=['Radar da Esplanada',entry.ministry,entry.person+' — '+entry.confidence+'%',status,
+  entry.headline||'',entry.source||'',entry.url||'',location.origin+'/v3#radar'].filter(Boolean).join('\n');
+ if(navigator.share)navigator.share({title:'Radar da Esplanada',text:message}).catch(()=>{});
+ else if(navigator.clipboard?.writeText)navigator.clipboard.writeText(message).catch(()=>{});
+ else window.prompt('Copie as informações do Radar:',message);
+}
 async function loadRadar(){
  const n=by('radarCards');if(!n)return;
  try{
   radar=await api('/api/radar');
   const grouped=new Map();
   for(const r of radar.entries||[]){
-   const name=String(r.ministry||'Ministério não informado');
-   if(!grouped.has(name))grouped.set(name,[]);
-   grouped.get(name).push(r);
+   const ministry=String(r.ministry||'Ministério não informado');
+   if(!grouped.has(ministry))grouped.set(ministry,[]);
+   grouped.get(ministry).push(r);
   }
   n.innerHTML=[...grouped.entries()].map(([ministry,entries])=>
-   '<div class="card"><div class="spread"><h3>▥ '+esc(ministry)+'</h3><small>Radar editorial</small></div>'+
-   entries.map((r)=>{
-    const pct=Math.min(100,Math.max(0,Number(r.confidence)||0));
-    const index=(radar.entries||[]).indexOf(r);
-    return '<div class="row"><div class="spread"><button type="button" class="plain" style="padding:2px 5px" data-radar-index="'+index+'">'+esc(r.person)+'</button><b>'+pct+'%</b></div><div class="bar"><i style="width:'+pct+'%"></i></div><small>'+esc(r.source||'Fonte não informada')+'</small></div>';
+   '<div class="card"><h3>▥ '+esc(ministry)+'</h3>'+
+   entries.map(r=>{
+    const pct=Math.min(100,Math.max(0,Number(r.confidence)||0)),index=(radar.entries||[]).indexOf(r);
+    const label=r.category==='official'?'Confirmação oficial':'Especulação editorial';
+    const changes=radarHistory(r),prior=changes.length>1?changes[changes.length-2].confidence:null;
+    const delta=prior===null?'':(pct-prior>0?'▲ +':pct-prior<0?'▼ ':'▬ ')+(pct-prior)+' p.p.';
+    return '<div class="row"><div class="spread"><button type="button" class="plain" data-radar-index="'+index+'">'+esc(r.person)+'</button><strong>'+pct+'%</strong></div>'+
+      '<div class="bar"><i style="width:'+pct+'%"></i></div>'+
+      '<small>'+esc(label)+' · '+esc(r.source||'Fonte não informada')+' · '+radarTimestamp(r.updatedAt)+'</small>'+
+      (delta?'<small>'+esc(delta)+'</small>':'')+
+      (r.headline?'<p>'+esc(r.headline)+'</p>':'')+
+      (r.url?'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer">Consultar fonte</a>':'')+
+      '<div class="spread"><button type="button" class="plain" data-radar-index="'+index+'">Ver evolução</button><button type="button" class="plain" data-radar-share="'+index+'">Compartilhar</button></div></div>';
    }).join('')+'</div>'
   ).join('')||'<div class="card">Ainda não há cotações editoriais registradas.</div>';
   n.onclick=e=>{
+   const share=e.target.closest('[data-radar-share]');
+   if(share){const record=(radar.entries||[])[Number(share.dataset.radarShare)];if(record)radarShare(record);return}
    const selected=e.target.closest('[data-radar-index]');if(!selected)return;
-   const record=(radar.entries||[])[Number(selected.dataset.radarIndex)];
-   if(!record)return;
-   const profile=by('profile');
-   if(profile)profile.innerHTML='<h2>'+esc(record.person)+'</h2><small>'+esc(record.ministry)+'</small><div class="metric red">'+Math.min(100,Math.max(0,Number(record.confidence)||0))+'%</div><p>'+esc(record.source||'Fonte não informada')+'</p><p class="muted">Índice editorial manual; não constitui pesquisa de opinião nem confirmação oficial.</p>';
+   const record=(radar.entries||[])[Number(selected.dataset.radarIndex)];if(!record)return;
+   const p=by('profile');if(!p)return;
+   const events=radarHistory(record);
+   p.innerHTML='<h2>'+esc(record.person)+'</h2><small>'+esc(record.ministry)+'</small>'+
+    '<div class="metric red">'+Math.min(100,Math.max(0,Number(record.confidence)||0))+'%</div>'+
+    '<p>'+(record.category==='official'?'Confirmação oficial':'Especulação editorial')+'</p>'+
+    (record.headline?'<h3>'+esc(record.headline)+'</h3>':'')+
+    '<p>'+esc(record.source||'Fonte não informada')+' · '+radarTimestamp(record.updatedAt)+'</p>'+
+    (record.url?'<p><a href="'+esc(record.url)+'" target="_blank" rel="noopener noreferrer">Ler notícia vinculada</a></p>':'')+
+    radarChart(record)+
+    '<h3>Histórico de atualizações</h3>'+
+    (events.length?'<div class="stack">'+events.slice().reverse().map(item=>
+     '<small>'+radarTimestamp(item.ts)+' · '+item.confidence+'%'+(item.action==='update'?' · Atualização':' · Primeira cotação')+'</small>').join('')+'</div>':
+     '<p class="muted">Cotação anterior à implementação do histórico; não há registros anteriores disponíveis.</p>')+
+    '<small>As porcentagens são índices editoriais e não pesquisas eleitorais.</small>';
   };
   const rise=by('rise'),fall=by('fall');
-  if(rise)rise.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';
-  if(fall)fall.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';
-  const p=by('profile');
-  if(p)p.innerHTML='<h2>Radar editorial</h2><p>Selecione um nome para consultar a fonte e o índice editorial. Os índices não utilizam palpites privados.</p>';
+  const deltas=(radar.entries||[]).map(r=>{const h=radarHistory(r);return {r,delta:h.length>1?h[h.length-1].confidence-h[h.length-2].confidence:null}}).filter(x=>x.delta!==null);
+  const fmt=list=>list.map(x=>'<p>'+esc(x.r.person)+' ('+esc(x.r.ministry)+'): '+(x.delta>0?'+':'')+x.delta+' p.p.</p>').join('')||'<p class="muted">Ainda não há duas atualizações comparáveis.</p>';
+  if(rise)rise.innerHTML=fmt(deltas.filter(x=>x.delta>0).sort((a,b)=>b.delta-a.delta).slice(0,5));
+  if(fall)fall.innerHTML=fmt(deltas.filter(x=>x.delta<0).sort((a,b)=>a.delta-b.delta).slice(0,5));
+  const p=by('profile');if(p)p.innerHTML='<h2>Radar editorial</h2><p>Selecione um nome para consultar fonte, evolução percentual e histórico registrado.</p>';
  }catch(e){n.textContent=e.message}
 }
 function currentBets(){
@@ -469,11 +518,66 @@ async function adminRefresh(){
    };
   }
   if(by('editorial')){
-   by('editorial').innerHTML='<h1>Radar editorial</h1><div class="card form"><label>Ministério<input id="radarMinistryReal"></label><label>Nome<input id="radarPersonReal"></label><label>Fonte<input id="radarSourceReal"></label><label>Índice editorial (0–100)<input id="radarConfidenceReal" type="number" min="0" max="100"></label><button id="radarPublishReal">Adicionar</button><p id="radarEditorialMsg" role="status"></p></div><div id="radarAdminRows"></div>';
+   by('editorial').innerHTML='<h1>Radar editorial</h1><div class="card form">'+
+    '<h3 id="radarEditorTitle">Adicionar cotação</h3><label>Ministério<input id="radarMinistryReal" maxlength="300"></label>'+
+    '<label>Nome<input id="radarPersonReal" maxlength="300"></label>'+
+    '<label>Veículo ou fonte<input id="radarSourceReal" maxlength="300"></label>'+
+    '<label>Manchete<input id="radarHeadlineReal" maxlength="300"></label>'+
+    '<label>Link da notícia (HTTPS)<input id="radarUrlReal" type="url" placeholder="https://..." maxlength="1000"></label>'+
+    '<label>Classificação<select id="radarCategoryReal"><option value="speculation">Especulação editorial</option><option value="official">Confirmação oficial</option></select></label>'+
+    '<label>Índice editorial (0–100)<input id="radarConfidenceReal" type="number" min="0" max="100"></label>'+
+    '<div class="spread"><button type="button" id="radarPublishReal">Salvar cotação</button><button type="button" id="radarCancelEdit">Cancelar edição</button></div>'+
+    '<p id="radarEditorialMsg" role="status"></p></div><div id="radarAdminRows" class="stack"></div>';
    await loadRadar();
-   by('radarAdminRows').innerHTML=(radar.entries||[]).map((r,i)=>'<div class="card"><b>'+esc(r.person)+'</b> · '+esc(r.ministry)+' <button class="radarRemoveReal" data-index="'+i+'">Remover</button></div>').join('');
-   by('radarPublishReal').onclick=async()=>{const val=by('radarConfidenceReal').value.trim();try{await send('/api/radar',{action:'add',revision:radar.revision,ministry:by('radarMinistryReal').value,person:by('radarPersonReal').value,source:by('radarSourceReal').value,confidence:val===''?null:Number(val)});await adminRefresh()}catch(e){statusLine('radarEditorialMsg',e.message)}};
-   by('radarAdminRows').onclick=async e=>{const b=e.target.closest('.radarRemoveReal');if(!b)return;try{await send('/api/radar',{action:'remove',revision:radar.revision,index:Number(b.dataset.index)});await adminRefresh()}catch(e){statusLine('radarEditorialMsg',e.message)}};
+   let editing=null;
+   const clear=()=>{editing=null;for(const id of ['radarMinistryReal','radarPersonReal','radarSourceReal','radarHeadlineReal','radarUrlReal','radarConfidenceReal'])by(id).value='';by('radarCategoryReal').value='speculation';by('radarEditorTitle').textContent='Adicionar cotação';};
+   by('radarCancelEdit').onclick=clear;
+   const renderAdminRows=()=>{
+    by('radarAdminRows').innerHTML=(radar.entries||[]).map((r,i)=>
+     '<div class="card"><div class="spread"><strong>'+esc(r.person)+'</strong><span>'+Number(r.confidence||0)+'%</span></div>'+
+     '<small>'+esc(r.ministry)+' · '+(r.category==='official'?'Confirmação oficial':'Especulação')+' · '+radarTimestamp(r.updatedAt)+'</small>'+
+     (r.headline?'<p>'+esc(r.headline)+'</p>':'')+
+     '<div class="spread"><button type="button" data-radar-edit="'+i+'">Editar</button><button type="button" class="radarRemoveReal" data-index="'+i+'">Remover</button></div></div>'
+    ).join('')||'<p class="muted">Nenhuma cotação cadastrada.</p>';
+   };
+   renderAdminRows();
+   by('radarPublishReal').onclick=async()=>{
+    const value=by('radarConfidenceReal').value.trim();
+    const number=Number(value);
+    if(value===''||!Number.isInteger(number)||number<0||number>100){statusLine('radarEditorialMsg','Informe índice inteiro de 0 a 100.');return}
+    const payload={action:editing===null?'add':'update',revision:radar.revision,
+     ministry:by('radarMinistryReal').value.trim(),person:by('radarPersonReal').value.trim(),
+     source:by('radarSourceReal').value.trim(),headline:by('radarHeadlineReal').value.trim(),
+     url:by('radarUrlReal').value.trim(),category:by('radarCategoryReal').value,confidence:number};
+    if(editing!==null)payload.index=editing;
+    const button=by('radarPublishReal');button.disabled=true;
+    try{
+     const updated=await send('/api/radar',payload);
+     radar=updated;
+     clear();renderAdminRows();await loadRadar();
+     statusLine('radarEditorialMsg','Cotação registrada no servidor com data e histórico.');
+    }catch(e){statusLine('radarEditorialMsg',e.message)}
+    finally{if(button.isConnected)button.disabled=false}
+   };
+   by('radarAdminRows').onclick=async e=>{
+    const edit=e.target.closest('[data-radar-edit]');
+    if(edit){
+     const i=Number(edit.dataset.radarEdit),r=(radar.entries||[])[i];if(!r)return;
+     editing=i;
+     for(const [id,key] of [['radarMinistryReal','ministry'],['radarPersonReal','person'],['radarSourceReal','source'],
+      ['radarHeadlineReal','headline'],['radarUrlReal','url'],['radarConfidenceReal','confidence']])by(id).value=r[key]??'';
+     by('radarCategoryReal').value=r.category||'speculation';
+     by('radarEditorTitle').textContent='Editar cotação existente';
+     return;
+    }
+    const b=e.target.closest('.radarRemoveReal');if(!b)return;
+    if(!confirm('Remover a cotação? O histórico continuará registrado.'))return;
+    try{
+     const updated=await send('/api/radar',{action:'remove',revision:radar.revision,index:Number(b.dataset.index)});
+     radar=updated;clear();renderAdminRows();await loadRadar();
+     statusLine('radarEditorialMsg','Cotação removida; histórico preservado.');
+    }catch(err){statusLine('radarEditorialMsg',err.message)}
+   };
   }
  }catch(e){if(by('admin'))by('admin').textContent='Erro de carregamento administrativo: '+e.message}
 }
