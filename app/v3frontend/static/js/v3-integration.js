@@ -1,0 +1,383 @@
+/* GER-052-A: adapter over the approved visual shell. All data comes from RC-04 APIs. */
+(function () {
+'use strict';
+const by=id=>document.getElementById(id);
+const esc=x=>String(x==null?'':x).replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[ch]));
+const norm=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim().replace(/\s+/g,' ');
+const statusLine=(id,msg)=>{const n=by(id);if(n)n.textContent=msg};
+const party=['AGIR','AVANTE','CIDADANIA','DC','DEMOCRATA','MDB','MISSÃO','MOBILIZA','NOVO','PCB','PCdoB','PCO','PDT','PL','PODE','PP','PRD','PRTB','PSB','PSD','PSDB','PSOL','PSTU','PT','PV','REDE','REPUBLICANOS','SOLIDARIEDADE','UNIÃO','UP','Sem filiação partidária'];
+const fallback=['Agricultura e Pecuária','Cidades','Ciência, Tecnologia e Inovação','Comunicações','Cultura','Defesa','Desenvolvimento Agrário e Agricultura Familiar','Desenvolvimento e Assistência Social, Família e Combate à Fome','Desenvolvimento, Indústria, Comércio e Serviços','Direitos Humanos e da Cidadania','Educação','Empreendedorismo, Microempresa e Empresa de Pequeno Porte','Esporte','Fazenda','Gestão e Inovação em Serviços Públicos','Igualdade Racial','Integração e Desenvolvimento Regional','Justiça e Segurança Pública','Meio Ambiente e Mudança do Clima','Minas e Energia','Mulheres','Pesca e Aquicultura','Planejamento e Orçamento','Portos e Aeroportos','Povos Indígenas','Previdência Social','Relações Exteriores','Saúde','Trabalho e Emprego','Transportes'];
+const allowed=new Set(['inicio','painel','palpites','ranking','radar','confirmacoes','regras','admin','resultados','bloqueios','editorial','outros']);
+document.addEventListener('click',e=>{
+ const a=e.target.closest('[data-go]');
+ if(!a)return;
+ const route=a.dataset.go;
+ if(!allowed.has(route)||(['admin','resultados','bloqueios','editorial'].includes(route)&&role!=='admin')){
+  e.stopImmediatePropagation();e.preventDefault();return;
+ }
+ if(route==='outros'&&by('outros'))return;
+},true);
+document.querySelectorAll('[data-go]').forEach(n=>{if(!allowed.has(n.dataset.go))n.style.display='none'});
+document.querySelectorAll('.demo,.navfoot').forEach(n=>{n.style.display='none'});
+const landing=by('inicio');
+if(landing){const metric=landing.querySelector('.hero .grid');if(metric)metric.innerHTML='<div><div class="metric">2027</div><small>Temporada</small></div><div><div class="metric">100%</div><small>Gratuito</small></div><div><div class="metric">18+</div><small>Participação</small></div>';const notice=landing.querySelector('.notice');if(notice)notice.textContent='Participação recreativa e independente. Sem premiação financeira.';}
+const footer=document.querySelector('footer');if(footer){footer.classList.remove('demo');footer.style.display='block';footer.textContent='Bolão da Esplanada 2027 • Independente • ';const a=document.createElement('a');a.href='/legal';a.textContent='Termos e privacidade';footer.append(a);}
+async function api(path,opt){
+ const options=Object.assign({cache:'no-store',credentials:'same-origin'},opt||{});
+ const r=await fetch(path,options);
+ let j;try{j=await r.json()}catch{j={}};
+ if(!r.ok)throw Error(typeof j.detail==='string'?j.detail:'Falha HTTP '+r.status);
+ return j;
+}
+const send=(path,payload,method='POST')=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+let role='anonymous',own=null,admin=null,rank=null,radar=null;
+let predictionsBusy=false;
+window.__v3AllowScreen=id=>allowed.has(id)&&!(['admin','resultados','bloqueios','editorial'].includes(id)&&role!=='admin')&&!(id==='palpites'&&role==='admin')&&(role!=='anonymous'||['inicio','painel','regras','radar','confirmacoes'].includes(id));
+function select(options,val,attrs){return '<select '+(attrs||'')+'>'+options.map(v=>'<option value="'+esc(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(v||'Selecione')+'</option>').join('')+'</select>'}
+function goSafe(screen){if(typeof go==='function')go(screen);else location.hash=screen}
+function gate(){
+ const screen=by('painel');if(!screen)return;
+ screen.innerHTML='<div class="hero"><h1>Acesse o Bolão</h1><p>Temporada 2027 • Participação gratuita</p></div>'+
+ '<div class="card form" style="max-width:560px;margin:auto"><label>Apelido<input id="realNick" autocomplete="username"></label>'+
+ '<label>Senha<input id="realPassword" type="password" autocomplete="current-password"></label>'+
+ '<label>Código de convite (somente cadastro)<input id="realInvite"></label>'+
+ '<label style="display:flex;align-items:center;gap:9px"><input id="realAdult" type="checkbox" style="width:auto"> Declaro que tenho 18 anos completos ou mais e li os <a href="/legal">termos de uso e privacidade</a>.</label>'+
+ '<div class="spread"><button id="realLogin">Entrar</button><button id="realRegister">Criar conta</button></div>'+
+ '<p id="realAuthError" role="status"></p></div>';
+ for(const action of ['login','register']){
+  by('real'+(action==='login'?'Login':'Register')).onclick=async()=>{
+   const data={nick:by('realNick').value,password:by('realPassword').value,invite:by('realInvite').value};
+   if(action==='register'){data.ageConfirmed=by('realAdult').checked;if(!data.ageConfirmed){statusLine('realAuthError','Confirme sua maioridade para se cadastrar.');return}}
+   try{await send('/api/'+action,data);location.reload()}catch(e){statusLine('realAuthError',e.message)}
+  };
+ }
+ by('palpites').innerHTML='<h1>Meus palpites</h1><div class="card">Entre em sua conta para registrar previsões.</div>';
+ by('admin').style.display='none';
+ goSafe('painel');
+}
+function cleanRow(x){return {n:String(x.n||''),a:String(x.a||'Manter'),origin:String(x.origin||''),person:String(x.person||''),party:String(x.party||''),status:String(x.status||'')}}
+function setDashboard(){
+ const n=by('painel');if(!n)return;
+ const items=[['palpites','✎','Meus palpites','Preencha e salve suas previsões'],['ranking','♜','Ranking geral','Acompanhe os pontos'],['radar','◎','Radar da Esplanada','Registros editoriais'],['confirmacoes','✓','Confirmações','Informações oficialmente publicadas'],['regras','?','Como jogar','Regras e privacidade']];
+ n.innerHTML='<div class="hero"><h1>Bolão da Esplanada 2027</h1><p>Preveja • Compita • Conquiste</p></div>'+
+ '<div class="grid two">'+items.map(v=>'<button class="card tile" data-go="'+v[0]+'"><span class="symbol">'+v[1]+'</span><h3>'+v[2]+'</h3><small>'+v[3]+'</small></button>').join('')+'</div>'+
+ '<div class="card"><button id="realLogout">Sair da conta</button></div>';
+ by('realLogout').onclick=async()=>{try{await send('/api/logout',{});location.reload()}catch(e){alert(e.message)}};
+}
+async function loadRanking(){
+ const n=by('ranking');if(!n)return;
+ try{rank=await api('/api/ranking');
+ n.innerHTML='<h1>Ranking geral</h1><div class="card"><div class="spread"><h3>Classificação</h3><small>'+rank.participantCount+' participante(s)</small></div><div class="tablewrap"><table><thead><tr><th>Posição</th><th>Participante</th><th>Pontos</th></tr></thead><tbody>'+
+ (rank.ranking||[]).map((r,i)=>'<tr><td>'+(i+1)+'º</td><td>'+esc(r.nick)+'</td><td>'+Number(r.pts||0)+'</td></tr>').join('')+'</tbody></table></div></div>';
+ if(!(rank.ranking||[]).length)n.innerHTML+='<p class="muted">Nenhum palpite registrado.</p>';
+ const confirmations=by('confirmacoes');
+ if(confirmations)confirmations.innerHTML='<h1>Últimas confirmações</h1><div class="stack">'+(rank.published||[]).map(r=>'<div class="card"><h3>'+esc(r.n)+'</h3><p>'+esc(r.person||'Aguardando titular')+'</p><small>'+esc(r.source||'Fonte não informada')+'</small></div>').join('')+'</div>';
+ }catch(e){n.innerHTML='<h1>Ranking geral</h1><p role="status">'+esc(e.message)+'</p>'}
+}
+async function loadRadar(){
+ const n=by('radarCards');if(!n)return;
+ try{radar=await api('/api/radar');
+ n.innerHTML=(radar.entries||[]).map(r=>'<div class="card"><small>'+esc(r.ministry)+'</small><h3>'+esc(r.person)+'</h3><div class="metric red">'+Number(r.confidence||0)+'%</div><small>'+esc(r.source)+'</small></div>').join('')||'<div class="card">Ainda não há cotações editoriais registradas.</div>';
+ const rise=by('rise'),fall=by('fall');if(rise)rise.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';if(fall)fall.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';
+ const p=by('profile');if(p)p.innerHTML='<h2>Radar editorial</h2><p>Índices manuais, sem caráter oficial e sem uso de palpites privados.</p>';
+ }catch(e){n.textContent=e.message}
+}
+function currentBets(){
+ const s=own.state,source=s.draft||s.bet||{};
+ const rows=(source.rows||[]).map(cleanRow);
+ const canonical=(s.bet&&s.bet.rows)||[];
+ const existing=new Set(rows.map(r=>norm(r.n)));
+ for(const r of canonical){const k=norm(r.n);if(!existing.has(k)){rows.push(cleanRow(r));existing.add(k)}}
+ const present=new Set(rows.map(r=>norm(r.n)));
+ const frozen=new Set((s.lockedPastas||[]).map(norm));
+ const seed=(s.reference&&s.reference.length?s.reference:fallback);
+ for(const name of seed)if(!rows.some(r=>norm(r.n)===norm(name))&&!frozen.has(norm(name)))rows.push(cleanRow({n:name}));
+ return {nick:s.nick||'',total:source.total||40,rows,extras:Object.assign({},source.extras||{})};
+}
+function renderPredictions(){
+ if(!own||!by('palpites'))return;
+ const s=own.state;
+ if(!s.initialized){
+  by('palpites').innerHTML='<h1>Meus palpites</h1><div class="card" role="status"><h3>Competição ainda não configurada</h3><p>O administrador precisa inicializar a lista de ministérios antes do registro de palpites.</p></div>';
+  return;
+ }
+ const source=currentBets(),frozen=new Set((s.lockedPastas||[]).map(norm));
+ const n=by('palpites');const actions=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
+ n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Temporada 2027</small></div><button id="realSave">Salvar rascunho</button></div>'+
+ '<div class="card"><p>Salve rascunhos ou registre seu palpite. O bloqueio de cada pasta é validado pelo servidor.</p>'+
+ '<div class="grid two"><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
+ '<div><h3>Palpites complementares</h3>'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]||'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></div></div>'+
+ '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')+'</div>'+
+ '<div class="card"><button id="realAdd" '+(s.locked?'disabled':'')+'>Adicionar ministério</button> <button id="realBet" '+(s.locked?'disabled':'')+'>Registrar palpite</button><p id="realStatus" role="status"></p></div>';
+ function rowInputs(){return Array.from(by('realRows').querySelectorAll('[data-row]')).map(card=>{
+  const get=key=>card.querySelector('[data-field="'+key+'"]').value;
+  return cleanRow({n:get('n'),a:get('a'),origin:get('origin'),person:get('person'),party:get('party'),status:get('status')});
+ })}
+ function collect(){
+  const rows=rowInputs().filter(r=>r.n.trim());
+  const lockedRows=((s.bet&&s.bet.rows)||[]).filter(r=>frozen.has(norm(r.n)));
+  for(const previous of lockedRows){const at=rows.findIndex(r=>norm(r.n)===norm(previous.n));if(at<0)rows.push(cleanRow(previous));else rows[at]=cleanRow(previous)}
+  const seen=new Set();for(const row of rows){const key=norm(row.n);if(seen.has(key))throw Error('Não repita ministérios.');seen.add(key)}
+  if(rows.length>200)throw Error('Limite de 200 registros excedido.');
+  if(!rows.length)throw Error('Informe ao menos um ministério para salvar.');
+  const extras={};document.querySelectorAll('.realExtra').forEach(el=>{if(el.value.trim()!=='')extras[el.dataset.extra]=Number(el.value)});
+  return {nick:s.nick,total:Number(by('realTotal').value||40),rows,extras};
+ }
+ async function persist(register){
+  if(predictionsBusy)return;
+  predictionsBusy=true;
+  by('realSave').disabled=true;by('realBet').disabled=true;
+  try{
+   const state=collect(),previousDraft=own.state.draft||{},previousBet=own.state.bet||{};
+   // Each record (draft versus registered bet) has independent frozen state.
+   const assemble=(original)=>{
+    const allowedRows=state.rows.filter(r=>!frozen.has(norm(r.n)));
+    const exactFrozen=(original.rows||[]).filter(r=>frozen.has(norm(r.n)));
+    const result={...state,rows:[...allowedRows,...exactFrozen]};
+    if(s.extrasLocked){result.total=original.total??40;result.extras=original.extras||{}}
+    return result;
+   };
+   const draft=assemble(previousDraft);
+   const registered=register?assemble(previousBet):own.state.bet||null;
+   const r=await send('/api/own',{revision:own.revision,state:{draft,bet:registered}},'PUT');
+   own.revision=r.revision;own.state.draft=draft;if(register)own.state.bet=registered;
+   statusLine('realStatus',register?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.');
+  }catch(e){
+   statusLine('realStatus',e.message);
+   if(/Recarregue|bloquead|Rodada encerrada/.test(e.message))own=await api('/api/own').catch(()=>own);
+  }finally{predictionsBusy=false;by('realSave').disabled=false;by('realBet').disabled=Boolean(s.locked)}
+ }
+ by('realSave').onclick=()=>persist(false);
+ by('realBet').onclick=()=>persist(true);
+ by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')};
+}
+function cardRow(r,i,locked){
+ const disable=locked?'disabled':'';
+ const row=(key,label,body)=>'<label>'+label+body+'</label>';
+ const inp=(key,value,readonly)=>'<input data-field="'+key+'" value="'+esc(value)+'" '+(readonly||disable)+'>';
+ return '<div class="card form" data-row="'+i+'"><div class="spread"><h3>Ministério '+(i+1)+'</h3><small>'+(locked?'Bloqueado':'Editável')+'</small></div>'+
+ row('n','Pasta',inp('n',r.n,''))+
+ row('a','Ação',select(['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'],r.a,'data-field="a" '+disable))+
+ row('origin','Pasta de origem / relacionada',inp('origin',r.origin,''))+
+ row('person','Titular previsto',inp('person',r.person,''))+
+ row('party','Partido',select(['',...party],r.party,'data-field="party" '+disable))+
+ row('status','Situação',select(['','Permanece','Novo titular'],r.status,'data-field="status" '+disable))+'</div>';
+}
+async function adminRefresh(){
+ try{
+  const info=await api('/api/state'),users=await api('/api/users');
+  admin=info;
+  if(info.state===null){
+   // The authoritative /api/state is empty. No Radar, locks or results can
+   // be persisted until the administrator explicitly initializes it.
+   const section=by('admin');
+   if(section){
+    section.innerHTML='<div class="hero"><h1>Central administrativa</h1><p>Configuração inicial da competição</p></div>'+
+      '<div class="card form"><h3>Inicializar competição</h3>'+
+      '<p>Não existe estado inicial neste banco. Confira a lista de referência antes de habilitar os resultados, o Radar e os bloqueios.</p>'+
+      '<label>Ministérios de referência (um por linha)<textarea id="realInitialMinistries" rows="12"></textarea></label>'+
+      '<button id="realInitializeCompetition" type="button">Inicializar competição</button>'+
+      '<p id="realInitMessage" role="status"></p></div>';
+    by('realInitialMinistries').value=fallback.join('\n');
+    by('realInitializeCompetition').onclick=async()=>{
+     const names=by('realInitialMinistries').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+     if(!names.length||names.length>200||new Set(names.map(norm)).size!==names.length){
+      statusLine('realInitMessage','Informe entre 1 e 200 ministérios, sem duplicações.');return;
+     }
+     if(!confirm('Inicializar a competição com '+names.length+' ministérios?'))return;
+     const button=by('realInitializeCompetition');button.disabled=true;
+     try{
+      const latest=await api('/api/state');
+      if(latest.state!==null){statusLine('realInitMessage','A competição já foi inicializada. Recarregue o painel.');return;}
+      const state={reference:names,official:[],published:[],publishedExtras:{},
+                   lockedPastas:[],extrasLocked:false,locked:false,final:false,
+                   radar:[],total:40,extras:{},players:[]};
+      await send('/api/state',{revision:latest.revision,state},'PUT');
+      await adminRefresh();await loadRadar();
+     }catch(error){statusLine('realInitMessage','Não foi possível inicializar: '+error.message)}
+     finally{if(button.isConnected)button.disabled=false}
+    };
+   }
+   if(by('painel')){
+    const n=by('painel');
+    const alert=document.createElement('div');alert.className='card';
+    alert.innerHTML='<h3>Configuração inicial pendente</h3><p>A competição ainda não possui estado cadastrado.</p><button data-go="admin" type="button">Abrir configuração administrativa</button>';
+    n.prepend(alert);
+   }
+   for(const id of ['resultados','bloqueios','editorial']){
+    if(by(id))by(id).innerHTML='<h1>'+({resultados:'Resultados oficiais',bloqueios:'Bloqueios ministeriais',editorial:'Radar editorial'}[id])+'</h1><div class="card" role="status">Inicialize a competição na Central administrativa antes de utilizar este módulo.</div>';
+   }
+   return;
+  }
+  if(by('admin')){
+   by('admin').innerHTML='<div class="hero"><h1>Central administrativa</h1><p>Temporada 2027</p></div>'+
+    '<div class="grid two"><button class="card tile" data-go="resultados">Resultados oficiais</button><button class="card tile" data-go="bloqueios">Bloqueios ministeriais</button><button class="card tile" data-go="editorial">Radar editorial</button></div>'+
+    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
+   by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
+   by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
+   const loadCustom=async()=>{try{
+    const items=await api('/api/custom-ministries');
+    by('realCustomMinistries').innerHTML=items.map((item,i)=>'<div class="spread" data-custom="'+i+'"><span>'+esc(item.name)+(item.locked?' · Bloqueado':'')+'</span>'+(item.inOfficial?'Conferido':'<button type="button" data-add="'+i+'">Adicionar à conferência</button>')+'</div>').join('')||'<small>Nenhuma sugestão disponível.</small>';
+    by('realCustomMinistries').onclick=async e=>{const btn=e.target.closest('[data-add]');if(!btn)return;const item=items[Number(btn.dataset.add)];if(!item||item.inOfficial)return;
+      const current=await api('/api/state');const g=current.state||{};const official=g.official||[];
+      if(official.some(r=>norm(r.n)===norm(item.name))){statusLine('realCustomMessage','A pasta já está na conferência.');return}
+      try{await send('/api/state',{revision:current.revision,state:{...g,official:[...official,{n:item.name,a:'Criar',origin:'',person:'',party:'',status:'',source:'',structureConfirmed:false}]}},'PUT');await adminRefresh()}catch(err){statusLine('realCustomMessage',err.message)}
+    };
+   }catch(err){statusLine('realCustomMessage',err.message)}};
+   const loadReview=async()=>{try{
+    const items=await api('/api/name-review');
+    by('realNameReview').innerHTML=items.map((item,i)=>'<div class="spread"><span>'+esc(item.pasta)+' · '+esc(item.name)+' → '+esc(item.official)+'</span><button type="button" data-review="'+i+'">'+(item.approved?'Revogar':'Confirmar equivalência')+'</button></div>').join('')||'<small>Nenhuma divergência para revisão.</small>';
+    by('realNameReview').onclick=async e=>{const btn=e.target.closest('[data-review]');if(!btn)return;const item=items[Number(btn.dataset.review)];if(!item)return;if(!confirm('Confirmar revisão de nome?'))return;
+      try{await send('/api/name-review',{...item,approve:!item.approved});await loadReview()}catch(err){statusLine('realReviewMessage',err.message)}
+    };
+   }catch(err){statusLine('realReviewMessage',err.message)}};
+   by('realRefreshCustom').onclick=loadCustom;
+   by('realRefreshReview').onclick=loadReview;
+   // Optional lookups must never delay registration of the official-results handler.
+   void Promise.allSettled([loadCustom(),loadReview()]);
+  }
+  const state=admin.state||{},rows=state.official||[];
+  if(by('bloqueios')){
+   by('bloqueios').innerHTML='<h1>Bloqueios ministeriais</h1><div class="card"><label>Nome da pasta<input id="realLockName"></label><button id="realLock">Bloquear pasta</button><p id="realLockMessage" role="status"></p></div>'+
+   '<div class="card">'+(state.lockedPastas||[]).map(s=>'<div class="row">'+esc(s)+'</div>').join('')+'</div>';
+   by('realLock').onclick=async()=>{const name=by('realLockName').value.trim();if(!name)return;try{await send('/api/lock-pasta',{revision:admin.revision,names:[name]});await adminRefresh()}catch(e){statusLine('realLockMessage',e.message)}};
+  }
+  if(by('resultados')){
+   let editingIndex=null;
+   const structural=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
+   by('resultados').innerHTML='<h1>Resultados oficiais</h1><div class="card form"><h3 id="officialFormTitle">Adicionar pasta à conferência</h3><label>Pasta<input id="officialName"></label><label>Ação '+select(structural,'Manter','id="officialAction"')+'</label><label>Pasta de origem ou relacionada<input id="officialOrigin"></label><label>Titular<input id="officialPerson"></label><label>Partido'+select(['',...party],'','id="officialParty"')+'</label><label>Situação'+select(['','Permanece','Novo titular'],'','id="officialStatus"')+'</label><label>Fonte oficial<input id="officialSource"></label><label><input id="officialConfirmed" type="checkbox"> Confirmo a conferência da fonte oficial</label><button id="officialAdd" type="button">Salvar registro oficial</button> <button id="officialCancel" type="button">Limpar</button><p id="officialMessage" role="status"></p></div>'+
+    '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p>'+(r.publishedKey?'<small>Resultado já publicado</small>':'<button class="realEditOfficial" type="button" data-index="'+i+'">Editar</button> <button class="realPublish" type="button" data-index="'+i+'">Publicar resultado</button>')+'</div>').join('')+'</div>';
+   const clearOfficial=()=>{editingIndex=null;['officialName','officialOrigin','officialPerson','officialSource'].forEach(id=>by(id).value='');by('officialAction').value='Manter';by('officialParty').value='';by('officialStatus').value='';by('officialConfirmed').checked=false;by('officialFormTitle').textContent='Adicionar pasta à conferência';};
+   by('officialCancel').onclick=clearOfficial;
+   const controls=document.createElement('div');
+   controls.className='card form';
+   controls.innerHTML='<h3>Controle da apuração</h3><label>Total oficial de ministérios<input id="realOfficialTotal" type="number" min="1" max="200" value="'+esc(state.total||40)+'"></label>'+
+     '<h3>Resultados extras</h3>'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((label,i)=>'<label>'+label+'<input type="number" min="0" class="realOfficialExtra" data-extra="'+i+'" value="'+esc((state.extras||{})[i]??'')+'"></label>').join('')+
+     '<div class="spread"><button id="realSaveOfficialTotal" type="button">Salvar conferência</button><button id="realPublishOfficialExtras" type="button" '+(state.extrasLocked?'disabled':'')+'>Publicar resultados extras</button><button id="realFinalizeOfficial" type="button" '+(state.final?'disabled':'')+'>Finalizar apuração</button></div><p id="realOfficialControlsMsg" role="status"></p>';
+   by('resultados').append(controls);
+   const officialControls=()=>{
+     const total=Number(by('realOfficialTotal').value);
+     if(!Number.isInteger(total)||total<1||total>200)throw Error('Informe um total oficial válido.');
+     const extras={};
+     document.querySelectorAll('.realOfficialExtra').forEach(el=>{
+       if(el.value.trim()==='')return;
+       const value=Number(el.value);
+       if(!Number.isInteger(value)||value<0)throw Error('Informe valores inteiros nos extras.');
+       extras[el.dataset.extra]=value;
+     });
+     return {total,extras};
+   };
+   const saveControls=async()=>{
+     const latest=await api('/api/state');
+     const values=officialControls();
+     if(latest.state?.extrasLocked)values.extras=latest.state.extras||{};
+     const updated={...(latest.state||{}),...values};
+     const response=await send('/api/state',{revision:latest.revision,state:updated},'PUT');
+     return response.revision;
+   };
+   by('realSaveOfficialTotal').onclick=async()=>{
+     try{await saveControls();await adminRefresh()}catch(err){statusLine('realOfficialControlsMsg',err.message)}
+   };
+   by('realPublishOfficialExtras').onclick=async()=>{
+     if(!confirm('Confirmar a publicação dos resultados extras?'))return;
+     try{
+       const revision=await saveControls();
+       await send('/api/publish',{revision,extras:true});
+       await adminRefresh();await loadRanking();
+     }catch(err){statusLine('realOfficialControlsMsg',err.message)}
+   };
+   by('realFinalizeOfficial').onclick=async()=>{
+     if(!confirm('Finalizar a apuração? Esta operação não pode ser revertida pela interface.'))return;
+     try{
+       const latest=await api('/api/state');
+       await send('/api/state',{revision:latest.revision,state:{...(latest.state||{}),final:true}},'PUT');
+       await adminRefresh();await loadRanking();
+     }catch(err){statusLine('realOfficialControlsMsg',err.message)}
+   };
+
+   by('officialAdd').onclick=async()=>{
+    const button=by('officialAdd'), message=by('officialMessage');
+    if(button.disabled)return;
+    const name=by('officialName').value.trim();
+    if(!name){statusLine('officialMessage','Informe a pasta ministerial.');return}
+    if(!by('officialConfirmed').checked){statusLine('officialMessage','Confirme a conferência da fonte oficial antes de salvar.');return}
+    const entry={n:name,a:by('officialAction').value,origin:by('officialOrigin').value.trim(),person:by('officialPerson').value.trim(),party:by('officialParty').value,status:by('officialStatus').value,source:by('officialSource').value.trim(),structureConfirmed:true};
+    const target=editingIndex;
+    button.disabled=true;
+    statusLine('officialMessage','Salvando registro oficial...');
+    try{
+     // Use the state already loaded by adminRefresh: issue PUT immediately.
+     // The backend revision check rejects stale concurrent edits with HTTP 409.
+     const latest=admin;
+     if(!latest||!latest.state)throw Error('Inicialize a competição antes de cadastrar resultados.');
+     const currentRows=latest.state.official||[];
+     if(target!==null && (!rows[target] || norm(currentRows[target]?.n)!==norm(rows[target].n))){
+       throw Error('A lista oficial mudou. Recarregue e confira o registro antes de editar.');
+     }
+     if(currentRows.some((r,i)=>i!==target&&norm(r.n)===norm(name))){
+       throw Error('Esta pasta já está na lista oficial.');
+     }
+     if(target!==null && currentRows[target]?.publishedKey){
+       throw Error('Este resultado já foi publicado e não pode ser editado neste formulário.');
+     }
+     const updated=currentRows.slice();
+     if(target===null)updated.push(entry);else updated[target]={...currentRows[target],...entry};
+     await send('/api/state',{revision:latest.revision,state:{...latest.state,official:updated}},'PUT');
+     statusLine('officialMessage','Registro oficial salvo.');
+     await adminRefresh();
+    }catch(err){
+     if(message.isConnected)message.textContent='Falha ao salvar: '+err.message;
+    }finally{if(button.isConnected)button.disabled=false}
+   };
+   by('resultados').onclick=async e=>{
+    const edit=e.target.closest('.realEditOfficial');
+    if(edit){
+     const index=Number(edit.dataset.index),item=rows[index];
+     if(!item||item.publishedKey)return;
+     editingIndex=index;
+     by('officialName').value=item.n||'';
+     by('officialAction').value=item.a||'Manter';
+     by('officialOrigin').value=item.origin||'';
+     by('officialPerson').value=item.person||'';
+     by('officialParty').value=item.party||'';
+     by('officialStatus').value=item.status||'';
+     by('officialSource').value=item.source||'';
+     by('officialConfirmed').checked=false;
+     by('officialFormTitle').textContent='Editar pasta na conferência';
+     return;
+    }
+    const publish=e.target.closest('.realPublish');
+    if(!publish)return;
+    if(!confirm('Publicar resultado após conferir a fonte oficial?'))return;
+    try{await send('/api/publish',{revision:admin.revision,index:Number(publish.dataset.index)});await adminRefresh();await loadRanking()}
+    catch(error){statusLine('officialMessage',error.message)}
+   };
+  }
+  if(by('editorial')){
+   by('editorial').innerHTML='<h1>Radar editorial</h1><div class="card form"><label>Ministério<input id="radarMinistryReal"></label><label>Nome<input id="radarPersonReal"></label><label>Fonte<input id="radarSourceReal"></label><label>Índice editorial (0–100)<input id="radarConfidenceReal" type="number" min="0" max="100"></label><button id="radarPublishReal">Adicionar</button><p id="radarEditorialMsg" role="status"></p></div><div id="radarAdminRows"></div>';
+   await loadRadar();
+   by('radarAdminRows').innerHTML=(radar.entries||[]).map((r,i)=>'<div class="card"><b>'+esc(r.person)+'</b> · '+esc(r.ministry)+' <button class="radarRemoveReal" data-index="'+i+'">Remover</button></div>').join('');
+   by('radarPublishReal').onclick=async()=>{const val=by('radarConfidenceReal').value.trim();try{await send('/api/radar',{action:'add',revision:radar.revision,ministry:by('radarMinistryReal').value,person:by('radarPersonReal').value,source:by('radarSourceReal').value,confidence:val===''?null:Number(val)});await adminRefresh()}catch(e){statusLine('radarEditorialMsg',e.message)}};
+   by('radarAdminRows').onclick=async e=>{const b=e.target.closest('.radarRemoveReal');if(!b)return;try{await send('/api/radar',{action:'remove',revision:radar.revision,index:Number(b.dataset.index)});await adminRefresh()}catch(e){statusLine('radarEditorialMsg',e.message)}};
+  }
+ }catch(e){if(by('admin'))by('admin').textContent='Erro de carregamento administrativo: '+e.message}
+}
+async function start(){
+ try{
+  const session=await api('/api/me');role=session.role||'participant';
+  setDashboard();
+  if(role==='admin'){document.querySelectorAll('[data-go="palpites"]').forEach(n=>n.style.display='none');await adminRefresh()}
+  else {document.querySelectorAll('[data-go="admin"],[data-go="resultados"],[data-go="bloqueios"],[data-go="editorial"]').forEach(n=>n.style.display='none');own=await api('/api/own');renderPredictions()}
+  await Promise.all([loadRanking(),loadRadar()]);
+  const requested=location.hash.slice(1);
+  if(!requested || requested==='inicio' || !allowed.has(requested) || (role!=='admin' && ['admin','resultados','bloqueios','editorial'].includes(requested)))goSafe('painel');
+  else goSafe(requested);
+ }catch(e){
+  if(/Entre na sua conta|HTTP 401/.test(e.message))gate();
+  else {gate();const n=by('realAuthError');if(n)n.textContent='Serviço indisponível: '+e.message}
+  await loadRadar();
+ }
+ const rules=by('regras');if(rules)rules.innerHTML+='<p><a href="/legal">Termos de uso e política de privacidade</a></p>';
+}
+start();
+})();

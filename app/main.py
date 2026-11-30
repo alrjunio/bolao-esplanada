@@ -1,12 +1,13 @@
-import os, sqlite3, json, secrets, hashlib, time, re
-from contextlib import contextmanager
+import os, sqlite3, json, secrets, hashlib, hmac, time, re
+from contextlib import contextmanager, closing
 from fastapi import Request, Response
 from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from .scoring import score, norm
+from . import reconciliation as rec
 PARTIES = ['AGIR', 'AVANTE', 'CIDADANIA', 'DC', 'DEMOCRATA', 'MDB', 'MISSÃO', 'MOBILIZA', 'NOVO', 'PCB', 'PCdoB', 'PCO', 'PDT', 'PL', 'PODE', 'PP', 'PRD', 'PRTB', 'PSB', 'PSD', 'PSDB', 'PSOL', 'PSTU', 'PT', 'PV', 'REDE', 'REPUBLICANOS', 'SOLIDARIEDADE', 'UNIÃO', 'UP', 'Sem filiação partidária']
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -28,10 +29,15 @@ def connect():
     c.execute("CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, uid INTEGER, expires INTEGER)")
     if 'status' not in {r[1] for r in c.execute('PRAGMA table_info(users)')}:
         c.execute("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+    if 'age_confirmed_at' not in {r[1] for r in c.execute('PRAGMA table_info(users)')}:
+        c.execute('ALTER TABLE users ADD COLUMN age_confirmed_at INTEGER')
     c.execute('CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, ts INTEGER, action TEXT, detail TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS attempts (key TEXT PRIMARY KEY, count INTEGER, since INTEGER)')
+    rec.schema(c)
     c.commit()
     try:
+        if os.getenv('DELETION_LEDGER_REQUIRED')=='1':
+            rec.healthy(c)
         with c: yield c
     finally: c.close()
 
@@ -62,6 +68,7 @@ class Login(BaseModel):
     nick:str
     password:str
     invite:str=''
+    ageConfirmed:StrictBool=False
 
 def cookie(response,uid):
     token=secrets.token_urlsafe(32)
@@ -83,15 +90,20 @@ async def protect(request,call_next):
 def index():
     return FileResponse(Path(__file__).parent/'static/index.html')
 
+@app.get('/legal')
+def legal():
+    return FileResponse(Path(__file__).parent/'static/legal.html')
+
 @app.post('/api/register')
 def register(body:Login,response:Response,request:Request):
     throttle(request, "register")
+    if body.ageConfirmed is not True: raise HTTPException(422,'Confirme que você tem 18 anos completos ou mais')
     nick=body.nick.strip(); invite=os.getenv('INVITE_CODE','')
     if not invite or not secrets.compare_digest(invite.encode(),body.invite.encode()): raise HTTPException(403,'Convite inválido')
     if not 2<=len(nick)<=60 or not 10<=len(body.password)<=128 or nick.casefold()==os.getenv('ADMIN_USER','admin').casefold(): raise HTTPException(422,'Apelido ou senha inválidos (mínimo 10 caracteres de senha)')
     salt=secrets.token_hex(16)
     with connect() as c:
-        try: uid=c.execute('INSERT INTO users(nick,salt,password) VALUES(?,?,?)',(nick,salt,digest(body.password,salt))).lastrowid
+        try: uid=c.execute('INSERT INTO users(nick,salt,password,age_confirmed_at,account_uuid) VALUES(?,?,?,?,?)',(nick,salt,digest(body.password,salt),int(time.time()),secrets.token_hex(16))).lastrowid
         except sqlite3.IntegrityError: raise HTTPException(409,'Apelido em uso')
     cookie(response,uid); return {'role':'participant'}
 
@@ -102,7 +114,7 @@ def login(body:Login,response:Response,request:Request):
     if body.nick==os.getenv('ADMIN_USER','admin') and os.getenv('ADMIN_PASSWORD') and secrets.compare_digest(body.password.encode(),os.environ['ADMIN_PASSWORD'].encode()): uid=0
     else:
         with connect() as c: row=c.execute("SELECT id,salt,password FROM users WHERE nick=? AND status='active'",(body.nick.strip(),)).fetchone()
-        if not row or not secrets.compare_digest(digest(body.password,row[1]),row[2]): raise HTTPException(401,'Credenciais inválidas')
+        if not row or not row[1] or not row[2] or not secrets.compare_digest(digest(body.password,row[1]),row[2]): raise HTTPException(401,'Credenciais inválidas')
         uid=row[0]
     cookie(response,uid); return {'role':'admin' if uid==0 else 'participant'}
 
@@ -129,11 +141,22 @@ def write(update:Update):
         c.execute('BEGIN IMMEDIATE'); rev,old=game(c)
         if rev!=update.revision: raise HTTPException(409,'Recarregue a página')
         state=update.state
+        # HOM-DEF-002: only an explicit valid admin write initializes the competition.
+        if old is None:
+            reference=state.get('reference')
+            if (not isinstance(reference,list) or not 1<=len(reference)<=200
+                    or any(not isinstance(name,str) or not name.strip()
+                           or len(name)>300 for name in reference)
+                    or len({norm(name) for name in reference})!=len(reference)
+                    or state.get('official') not in (None,[])
+                    or state.get('published') not in (None,[])
+                    or state.get('locked') or state.get('final')):
+                raise HTTPException(422,'Configure primeiro uma lista válida de ministérios, sem resultados ou bloqueios')
         if old and old.get('final'):
             raise HTTPException(409,'Apuração finalizada')
         if old and old.get('locked') and not state.get('locked'): raise HTTPException(409,'Rodada encerrada não pode ser reaberta')
-        for k in ('published','publishedExtras','lockedPastas','extrasLocked'):
-            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas') else False if k=='extrasLocked' else {})
+        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar'):
+            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar') else False if k=='extrasLocked' else {})
         if state.get('final') and not (old or {}).get('final'):
             validate_final(state); state['locked']=True; state['extrasLocked']=True
         # Participant bets are never overwritten by the administrative snapshot.
@@ -148,13 +171,15 @@ def own(uid=Depends(session)):
     if uid==0: raise HTTPException(403,'Use administração')
     with connect() as c:
         _,g=game(c); g=g or {}; nick,rev,draft,bet=c.execute('SELECT nick,revision,draft,bet FROM users WHERE id=?',(uid,)).fetchone()
-        return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'), 'locked':g.get('locked',False),'lockedPastas':g.get('lockedPastas',[]),'extrasLocked':g.get('extrasLocked',False),'draft':json.loads(draft) if draft else None,'bet':json.loads(bet) if bet else None}}
+        return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'), 'locked':g.get('locked',False),'lockedPastas':g.get('lockedPastas',[]),'extrasLocked':g.get('extrasLocked',False),'draft':json.loads(draft) if draft else None,'bet':json.loads(bet) if bet else None,'initialized':bool(g.get('reference'))}}
 
 @app.put('/api/own')
 def save_own(update:Update,uid=Depends(session)):
     if uid==0: raise HTTPException(403,'Use administração')
     with connect() as c:
         c.execute('BEGIN IMMEDIATE'); _,g=game(c)
+        if not g or not g.get('reference'):
+            raise HTTPException(409,'Competição ainda não configurada pelo administrador')
         if g and (g.get('locked') or g.get('final')): raise HTTPException(409,'Rodada encerrada')
         nick,rev,old_d,old_b=c.execute('SELECT nick,revision,draft,bet FROM users WHERE id=?',(uid,)).fetchone()
         if rev!=update.revision: raise HTTPException(409,'Recarregue a página')
@@ -172,7 +197,8 @@ def save_own(update:Update,uid=Depends(session)):
             def frozen_rows(x): return sorted([json.dumps(r,sort_keys=True) for r in x.get('rows',[]) if norm(r.get('n')) in frozen])
             if frozen_rows(new)!=frozen_rows(prior): raise HTTPException(409,'Pasta bloqueada: recarregue e preserve os palpites existentes')
             if g.get('extrasLocked') and (new.get('extras',{})!=prior.get('extras',{}) or str(new.get('total',40))!=str(prior.get('total',40))): raise HTTPException(409,'Palpites extras e total bloqueados')
-        audit(c,'bet_update',{'uid':uid,'previous':json.loads(old_b) if old_b else None,'bet':bet})
+        identity=c.execute('SELECT account_uuid FROM users WHERE id=?',(uid,)).fetchone()[0]
+        audit(c,'bet_update',{'uid':uid,'account_uuid':identity,'previous':json.loads(old_b) if old_b else None,'bet':bet})
         raw=json.dumps([d,bet],ensure_ascii=False,allow_nan=False)
         if len(raw.encode())>200000: raise HTTPException(413,'Aposta muito grande')
         if not c.execute("SELECT 1 FROM users WHERE id=? AND status='active'",(uid,)).fetchone(): raise HTTPException(403,'Conta indisponível')
@@ -213,20 +239,41 @@ def users():
 
 @app.post('/api/users/{uid}',dependencies=[Depends(admin)])
 def manage(uid:int,body:dict):
-    action=body.get('action'); mapping={'delete':'deleted','suspend':'suspended','activate':'active'}
+    action=body.get('action')
+    allowed={'delete':'deleted','suspend':'suspended','activate':'active'}
+    if action not in (*allowed,'purge','password'):
+        raise HTTPException(422,'Ação inválida')
+    if action=='purge' and body.get('confirm')!='EXCLUIR':
+        raise HTTPException(409,'Exclusão definitiva exige confirmação')
+    pw=body.get('password')
+    if action=='password' and (not isinstance(pw,str) or not 10<=len(pw)<=128):
+        raise HTTPException(422,'Senha de 10 a 128 caracteres')
+    intent=None
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
-        if not c.execute('SELECT 1 FROM users WHERE id=?',(uid,)).fetchone(): raise HTTPException(404,'Conta inexistente')
-        if action in mapping: c.execute('UPDATE users SET status=? WHERE id=?',(mapping[action],uid))
+        current=c.execute('SELECT nick,status,account_uuid FROM users WHERE id=?',(uid,)).fetchone()
+        if not current: raise HTTPException(404,'Conta inexistente')
+        nick,status,identity=current
+        if action=='purge' and status!='deleted':
+            raise HTTPException(409,'Exclua logicamente primeiro')
+        if os.getenv('DELETION_LEDGER_REQUIRED')=='1':
+            if not identity: raise RuntimeError('RC05_LEGACY_IDENTITY_ENROLLMENT_REQUIRED')
+            txid,seq=rec.begin(c,identity,action)
+            intent=(txid,seq,identity)
+        if action in allowed:
+            c.execute('UPDATE users SET status=? WHERE id=?',(allowed[action],uid))
         elif action=='purge':
-            if body.get('confirm')!='EXCLUIR' or not c.execute("SELECT 1 FROM users WHERE id=? AND status='deleted'",(uid,)).fetchone(): raise HTTPException(409,'Exclua logicamente primeiro e confirme')
-            c.execute('DELETE FROM users WHERE id=?',(uid,))
+            rec.scrub(c,uid,identity,nick)
         elif action=='password':
-            pw=body.get('password','')
-            if not isinstance(pw,str) or not 10<=len(pw)<=128: raise HTTPException(422,'Senha de 10 a 128 caracteres')
-            salt=secrets.token_hex(16);c.execute('UPDATE users SET salt=?,password=? WHERE id=?',(salt,digest(pw,salt),uid))
-        else: raise HTTPException(422,'Ação inválida')
-        c.execute('DELETE FROM sessions WHERE uid=?',(uid,));audit(c,'participant_'+action,{'id':uid})
+            salt=secrets.token_hex(16)
+            c.execute('UPDATE users SET salt=?,password=? WHERE id=?',(salt,digest(pw,salt),uid))
+        c.execute('DELETE FROM sessions WHERE uid=?',(uid,))
+        if action=='purge': audit(c,'participant_purge',{'deleted':True})
+        else: audit(c,'participant_'+action,{'id':uid,'account_uuid':identity})
+    if intent:
+        # If interrupted, pending journal intent blocks subsequent requests.
+        with sqlite3.connect(DB,timeout=10) as c:
+            rec.complete(c,intent[0],intent[2],action,intent[1])
     return {'ok':True}
 
 @app.post('/api/publish',dependencies=[Depends(admin)])
@@ -260,8 +307,14 @@ def ranking(uid=Depends(session)):
         for nick,bet in c.execute("SELECT nick,bet FROM users WHERE status='active' AND bet IS NOT NULL"):
             try: a.append(dict(nick=nick,**score(json.loads(bet),g)))
             except (ValueError,TypeError,KeyError): continue
-        a.sort(key=lambda p:(-p['pts'],-p['hits'],-p['parties'],p['nick']))
-        return {'ranking':a,'participantCount':len(a),'published':g.get('published',[]),'locked':bool(g.get('locked') or g.get('published') or g.get('publishedExtras')),'final':g.get('final',False)}
+        # Competitively tied displayed scores remain tied: no unapproved tiebreakers.
+        for entry in a:
+            entry['pts'] = max(0, entry['pts'])
+        # Alphabetical ordering is presentation-only and does not resolve ties.
+        a.sort(key=lambda p:(-p['pts'],p['nick'].casefold()))
+        # Public ranking contains only nickname and displayed points.
+        public_ranking=[{'nick':entry['nick'],'pts':entry['pts']} for entry in a]
+        return {'ranking':public_ranking,'participantCount':len(a),'published':g.get('published',[]),'locked':bool(g.get('locked') or g.get('published') or g.get('publishedExtras')),'final':g.get('final',False)}
 
 @app.get('/api/audit',dependencies=[Depends(admin)])
 def history():
@@ -395,3 +448,53 @@ def custom_ministries():
                 if k and k not in known:
                     names.setdefault(k,n)
         return [dict(name=names[k],inOfficial=k in official,locked=k in locked) for k in sorted(names)]
+
+@app.get('/api/radar')
+def get_radar():
+    """Only editorial entries; never includes individual participant guesses."""
+    with connect() as c:
+        revision,g=game(c)
+        return {'revision':revision,'entries':(g or {}).get('radar',[])}
+
+@app.post('/api/radar',dependencies=[Depends(admin)])
+def edit_radar(body:dict):
+    """Manual editorial radar, versioned with the existing game state."""
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        revision,g=game(c)
+        if g is None or body.get('revision')!=revision:
+            raise HTTPException(409,'Recarregue o Radar antes de alterar')
+        entries=list(g.get('radar',[]))
+        if body.get('action')=='add':
+            name=body.get('ministry'); person=body.get('person'); source=body.get('source')
+            confidence=body.get('confidence')
+            if (not all(isinstance(v,str) and 1<=len(v.strip())<=300 for v in (name,person,source))
+                    or type(confidence) is not int or not 0<=confidence<=100
+                    or len(entries)>=100):
+                raise HTTPException(422,'Informe pasta, nome, fonte e índice entre 0 e 100')
+            entries.append(dict(ministry=name.strip(),person=person.strip(),
+                                source=source.strip(),confidence=confidence,
+                                updatedAt=int(time.time())))
+        elif body.get('action')=='remove':
+            index=body.get('index')
+            if type(index) is not int or not 0<=index<len(entries):
+                raise HTTPException(422,'Registro inválido')
+            entries.pop(index)
+        else:
+            raise HTTPException(422,'Ação inválida')
+        g['radar']=entries
+        audit(c,'radar_'+body['action'],{'count':len(entries)})
+        c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
+                  (revision+1,json.dumps(g,ensure_ascii=False)))
+    return {'revision':revision+1,'entries':entries}
+
+# GER-052-A — modular official layout kept independent from RC-04 homepage.
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+_V3_UI_ROOT = Path(__file__).parent / "v3frontend"
+app.mount("/v3-assets", StaticFiles(directory=str(_V3_UI_ROOT / "static")), name="v3-assets")
+_v3_ui = Jinja2Templates(directory=str(_V3_UI_ROOT / "templates"))
+
+@app.get("/v3")
+def v3_frontend(request: Request):
+    return _v3_ui.TemplateResponse(request, "base.html", {"asset_prefix": "/v3-assets"})
