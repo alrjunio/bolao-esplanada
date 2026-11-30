@@ -203,7 +203,10 @@ function renderPredictions(){
  '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')+'</div>'+
  '<div class="card"><details><summary>Estrutura ministerial e palpites complementares</summary><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
  '<div class="grid two">'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]??'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></details>'+
- '<div class="spread"><button id="realAdd" type="button" '+(s.locked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div><p id="realStatus" role="status"></p></div>';
+ '<div class="spread"><button id="realAdd" type="button" '+(s.locked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div>'+
+ '<details><summary>Solicitar conferência de ministério novo</summary><label>Denominação proposta<input id="realProposalName" maxlength="300" placeholder="Nome da nova pasta"></label>'+
+ '<button id="realSubmitProposal" type="button">Enviar para conferência administrativa</button><p id="realProposalStatus" role="status"></p></details>'+
+ '<p id="realStatus" role="status"></p></div>';
  let dirtyVersion=0,savedVersion=0;
  const cards=()=>Array.from(by('realRows').querySelectorAll('[data-row]'));
  const complete=card=>['person','party','status'].every(key=>card.querySelector('[data-field="'+key+'"]')?.value.trim());
@@ -300,6 +303,11 @@ function renderPredictions(){
    }
   }
  }
+ by('realSubmitProposal').onclick=async()=>{
+  const name=by('realProposalName').value.trim();if(!name){statusLine('realProposalStatus','Informe a denominação.');return}
+  try{const result=await send('/api/ministry-proposals',{name});statusLine('realProposalStatus',result.message)}
+  catch(e){statusLine('realProposalStatus',e.message)}
+ };
  by('realSave').onclick=()=>persist(false);
  by('realBet').onclick=()=>persist(true);
  by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('');refreshProgress();markDirty()};
@@ -377,7 +385,10 @@ async function adminRefresh(){
     '<div class="card"><h3>Infraestrutura</h3><div id="infra"><p class="muted">Métricas de CPU, memória e backups não disponibilizadas nesta API.</p></div></div></div>'+
     '<h2>Menu administrativo</h2><div class="grid two" id="adminMenu">'+adminMenu.map(item=>'<button class="card tile" data-go="'+item[0]+'"><span class="symbol">'+item[1]+'</span><h3>'+item[2]+'</h3><small>'+item[3]+'</small></button>').join('')+'</div>'+
     '<div class="card"><button id="realAdminLogout" type="button">Sair da conta</button></div>'+ 
-    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><div class="card"><h3>Equivalências entre ministérios</h3><p>Denominações diferentes exigem confirmação individual antes da apuração; os nomes dos participantes permanecem originais.</p><div id="realMinistryReview"></div><button id="realRefreshMinistryReview" type="button">Atualizar equivalências</button><p id="realMinistryReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
+    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><div class="card"><h3>Equivalências entre ministérios</h3><p>Denominações diferentes exigem confirmação individual antes da apuração; os nomes dos participantes permanecem originais.</p><div id="realMinistryReview"></div><button id="realRefreshMinistryReview" type="button">Atualizar equivalências</button><p id="realMinistryReviewMessage" role="status"></p></div>'+
+    '<div class="card"><h3>Novas denominações pendentes</h3><p>Aprovar como distinta somente após confirmar que não corresponde a uma pasta existente ou bloqueada.</p>'+
+    '<div id="realMinistryProposals"></div><button id="realRefreshMinistryProposals" type="button">Atualizar solicitações</button>'+
+    '<p id="realMinistryProposalsMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
    by('realAdminLogout').onclick=logoutToLogin;
    by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
    by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
@@ -423,11 +434,37 @@ async function adminRefresh(){
      };
     }catch(err){statusLine('realMinistryReviewMessage',err.message)}
    };
+   const loadMinistryProposals=async()=>{
+    try{
+     const list=await api('/api/ministry-proposals');
+     by('realMinistryProposals').innerHTML=list.map((item,i)=>
+      '<div class="card"><b>'+esc(item.name)+'</b><p>'+esc(item.status)+'</p>'+
+      (item.status==='pending'?'<div class="spread"><button type="button" data-proposal-distinct="'+i+'">Confirmar pasta distinta</button>'+
+       '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div>':'')+'</div>').join('')||
+      '<p class="muted">Nenhuma solicitação cadastrada.</p>';
+     by('realMinistryProposals').onclick=async event=>{
+      const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject]');
+      if(!button)return;
+      const approve=button.hasAttribute('data-proposal-distinct');
+      const index=Number(approve?button.dataset.proposalDistinct:button.dataset.proposalReject),item=list[index];
+      if(!item||!confirm((approve?'Reconhecer como distinta':'Rejeitar')+' a pasta '+item.name+'?'))return;
+      button.disabled=true;
+      try{
+       const snapshot=await api('/api/state');
+       await send('/api/ministry-proposal-review',{revision:snapshot.revision,name:item.name,decision:approve?'distinct':'reject'});
+       await loadMinistryProposals();
+       statusLine('realMinistryProposalsMessage','Decisão administrativa registrada.');
+      }catch(error){statusLine('realMinistryProposalsMessage',error.message)}
+      finally{if(button.isConnected)button.disabled=false}
+     };
+    }catch(e){statusLine('realMinistryProposalsMessage',e.message)}
+   };
    by('realRefreshCustom').onclick=loadCustom;
    by('realRefreshReview').onclick=loadReview;
    by('realRefreshMinistryReview').onclick=loadMinistryReview;
+   by('realRefreshMinistryProposals').onclick=loadMinistryProposals;
    // Optional lookups must never delay registration of the official-results handler.
-   void Promise.allSettled([loadCustom(),loadReview(),loadMinistryReview()]);
+   void Promise.allSettled([loadCustom(),loadReview(),loadMinistryReview(),loadMinistryProposals()]);
   }
   const state=admin.state||{},rows=state.official||[];
   if(by('bloqueios')){
