@@ -48,7 +48,7 @@ function gate(){
   by('real'+(action==='login'?'Login':'Register')).onclick=async()=>{
    const data={nick:by('realNick').value,password:by('realPassword').value,invite:by('realInvite').value};
    if(action==='register'){data.ageConfirmed=by('realAdult').checked;if(!data.ageConfirmed){statusLine('realAuthError','Confirme sua maioridade para se cadastrar.');return}}
-   try{const session=await send('/api/'+action,data);location.replace('/v3#'+(session.role==='admin'?'admin':'painel'))}catch(e){statusLine('realAuthError',e.message)}
+   try{const session=await send('/api/'+action,data);history.replaceState(null,'','/v3#'+(session.role==='admin'?'admin':'painel'));location.reload()}catch(e){statusLine('realAuthError',e.message)}
   };
  }
  by('palpites').innerHTML='<h1>Meus palpites</h1><div class="card">Entre em sua conta para registrar previsões.</div>';
@@ -57,7 +57,7 @@ function gate(){
 }
 function cleanRow(x){return {n:String(x.n||''),a:String(x.a||'Manter'),origin:String(x.origin||''),person:String(x.person||''),party:String(x.party||''),status:String(x.status||'')}}
 async function logoutToLogin(){
- try{await send('/api/logout',{});role='anonymous';location.replace('/v3#painel')}
+ try{await send('/api/logout',{});role='anonymous';history.replaceState(null,'','/v3#painel');location.reload()}
  catch(e){alert(e.message)}
 }
 function setDashboard(){
