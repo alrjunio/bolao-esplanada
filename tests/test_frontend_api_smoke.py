@@ -334,9 +334,15 @@ class LaunchFrontendAPI(unittest.TestCase):
         self.assertIn('id="palpites"',html.text)
         js=self.client.get("/v3-assets/js/v3-integration.js")
         self.assertEqual(js.status_code,200,js.text)
-        for endpoint in ("/api/register","/api/login","/api/own","/api/ranking",
-                         "/api/radar","/api/users","/api/custom-ministries",
-                         "/api/name-review"):
+        # Registration and login use one handler that constructs /api/<action>
+        # dynamically. Verify both actions and the actual dispatch expression,
+        # instead of requiring URL literals that the frontend does not contain.
+        self.assertIn("for(const action of ['login','register'])",js.text)
+        self.assertIn("send('/api/'+action,data)",js.text)
+        self.assertIn("data.ageConfirmed=by('realAdult').checked",js.text)
+        for endpoint in ("/api/own","/api/ranking","/api/radar","/api/users",
+                         "/api/custom-ministries","/api/name-review",
+                         "/api/state","/api/publish"):
             self.assertIn(endpoint,js.text)
 
 if __name__=="__main__":
