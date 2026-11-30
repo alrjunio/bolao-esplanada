@@ -254,8 +254,17 @@ async function adminRefresh(){
    return;
   }
   if(by('admin')){
-   by('admin').innerHTML='<div class="hero"><h1>Central administrativa</h1><p>Temporada 2027</p></div>'+
-    '<div class="grid two"><button class="card tile" data-go="resultados">Resultados oficiais</button><button class="card tile" data-go="bloqueios">Bloqueios ministeriais</button><button class="card tile" data-go="editorial">Radar editorial</button></div>'+
+   const active=users.filter(u=>u.status==='active');
+   const registered=users.filter(u=>u.registered);
+   const published=(info.state.published||[]).length;
+   const reference=(info.state.reference||[]).length;
+   const metricCards=[[users.length,'Contas cadastradas'],[registered.length,'Palpites registrados'],[active.length,'Contas ativas'],[published+'/'+reference,'Ministérios apurados']];
+   const adminMenu=[['resultados','✓','Resultados','Publicar confirmações'],['bloqueios','▣','Bloqueios','Encerrar pastas'],['editorial','◎','Radar político','Registros editoriais'],['ranking','♜','Ranking','Consultar classificação'],['regras','▧','Documentação','Regras, termos e políticas']];
+   by('admin').innerHTML='<div class="hero"><div class="caps">Acesso restrito</div><h1>Central de comando</h1><p>Bolão da Esplanada 2027</p></div>'+
+    '<div class="grid" id="adminMetrics">'+metricCards.map(([v,label])=>'<div class="card"><div class="metric red">'+esc(v)+'</div><small>'+esc(label)+'</small></div>').join('')+'</div>'+
+    '<div class="grid two mobile-full"><div class="card"><h3>Crescimento de participantes</h3><div id="growth"><p class="muted">Histórico diário não disponibilizado nesta API.</p></div></div>'+
+    '<div class="card"><h3>Infraestrutura</h3><div id="infra"><p class="muted">Métricas de CPU, memória e backups não disponibilizadas nesta API.</p></div></div></div>'+
+    '<h2>Menu administrativo</h2><div class="grid two" id="adminMenu">'+adminMenu.map(item=>'<button class="card tile" data-go="'+item[0]+'"><span class="symbol">'+item[1]+'</span><h3>'+item[2]+'</h3><small>'+item[3]+'</small></button>').join('')+'</div>'+
     '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
    by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
    by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
