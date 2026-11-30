@@ -290,7 +290,8 @@ def publish(body:dict):
             if not isinstance(idx,int) or not 0<=idx<len(rows): raise HTTPException(422,'Registro inválido')
             r=rows[idx].copy();validate_bet({'rows':[r]})
             if not norm(r.get('n')) or not r.get('source','').strip() or not (r.get('structureConfirmed') or any(r.get(k) for k in ('person','party','status'))): raise HTTPException(422,'Informe fonte e pelo menos um campo confirmado')
-            g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{norm(r['n'])}|{norm(x) for x in body.get('related',[]) if isinstance(x,str) and x.strip()});g['extrasLocked']=True
+            approved_ministry_aliases={norm(x) for x in r.get('ministryAliases',[]) if norm(x)}
+            g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{norm(r['n'])}|approved_ministry_aliases|{norm(x) for x in body.get('related',[]) if isinstance(x,str) and x.strip()});g['extrasLocked']=True
             published=g.get('published',[]); r['nameAliases']=next((x.get('nameAliases',[]) for x in published if norm(x.get('n'))==norm(r['n']) and norm(x.get('person'))==norm(r.get('person'))),[]);oldkey=r.get('publishedKey',norm(r['n']));published=[x for x in published if norm(x['n'])!=oldkey and norm(x['n'])!=norm(r['n'])];published.append(r);g['published']=published;rows[idx]['publishedKey']=norm(r['n'])
         audit(c,'publish',{'index':body.get('index'),'extras':bool(body.get('extras'))});c.execute('UPDATE game SET revision=?,state=? WHERE id=1',(rev+1,json.dumps(g,ensure_ascii=False)))
     return {'revision':rev+1,'state':g}
@@ -366,6 +367,7 @@ def review_ministry(body:dict):
                            or alias in {norm(x) for x in r.get('ministryAliases',[])})]
             if approve and collision:
                 raise HTTPException(409,'Denominação já vinculada à pasta '+str(collision[0]))
+        published=any(norm(r.get('n'))==official for r in g.get('published',[]))
         for r in targets:
             existing_aliases={norm(x) for x in r.get('ministryAliases',[]) if norm(x)}
             rejected={norm(x) for x in r.get('ministryRejected',[]) if norm(x)}
@@ -377,6 +379,10 @@ def review_ministry(body:dict):
                 if alias!=official: rejected.add(alias)
             r['ministryAliases']=sorted(existing_aliases)
             r['ministryRejected']=sorted(rejected)
+        # A newly approved variant of a published ministry becomes immediately
+        # immutable for participants. Revocation never reopens published locks.
+        if approve and published:
+            g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
         audit(c,'ministry_review',{'official':official,'alias':alias,'approve':approve})
         c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
                   (revision+1,json.dumps(g,ensure_ascii=False)))
