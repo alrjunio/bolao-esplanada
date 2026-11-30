@@ -110,7 +110,7 @@ function radarChart(entry){
 function radarShare(entry){
  const status=entry.category==='official'?'Confirmação oficial':'Cotação editorial (especulação)';
  const message=['Radar da Esplanada',entry.ministry,entry.person+' — '+entry.confidence+'%',status,
-  entry.headline||'',entry.source||'',entry.url||'',location.origin+'/v3#radar'].filter(Boolean).join('\n');
+  entry.headline||'',entry.publishedAt?('Publicado em '+entry.publishedAt):'',entry.source||'',entry.url||'',location.origin+'/v3#radar'].filter(Boolean).join('\n');
  if(navigator.share)navigator.share({title:'Radar da Esplanada',text:message}).catch(()=>{});
  else if(navigator.clipboard?.writeText)navigator.clipboard.writeText(message).catch(()=>{});
  else window.prompt('Copie as informações do Radar:',message);
@@ -137,6 +137,7 @@ async function loadRadar(){
       '<small>'+esc(label)+' · '+esc(r.source||'Fonte não informada')+' · '+radarTimestamp(r.updatedAt)+'</small>'+
       (delta?'<small>'+esc(delta)+'</small>':'')+
       (r.headline?'<p>'+esc(r.headline)+'</p>':'')+
+      (r.publishedAt?'<small>Publicação: '+esc(r.publishedAt)+'</small>':'')+
       (r.url?'<a href="'+esc(r.url)+'" target="_blank" rel="noopener noreferrer">Consultar fonte</a>':'')+
       '<div class="spread"><button type="button" class="plain" data-radar-index="'+index+'">Ver evolução</button><button type="button" class="plain" data-radar-share="'+index+'">Compartilhar</button></div></div>';
    }).join('')+'</div>'
@@ -152,7 +153,8 @@ async function loadRadar(){
     '<div class="metric red">'+Math.min(100,Math.max(0,Number(record.confidence)||0))+'%</div>'+
     '<p>'+(record.category==='official'?'Confirmação oficial':'Especulação editorial')+'</p>'+
     (record.headline?'<h3>'+esc(record.headline)+'</h3>':'')+
-    '<p>'+esc(record.source||'Fonte não informada')+' · '+radarTimestamp(record.updatedAt)+'</p>'+
+    '<p>'+esc(record.source||'Fonte não informada')+' · Atualizado: '+radarTimestamp(record.updatedAt)+'</p>'+ 
+    (record.publishedAt?'<p>Publicação da notícia: '+esc(record.publishedAt)+'</p>':'')+
     (record.url?'<p><a href="'+esc(record.url)+'" target="_blank" rel="noopener noreferrer">Ler notícia vinculada</a></p>':'')+
     radarChart(record)+
     '<h3>Histórico de atualizações</h3>'+
@@ -522,7 +524,8 @@ async function adminRefresh(){
     '<h3 id="radarEditorTitle">Adicionar cotação</h3><label>Ministério<input id="radarMinistryReal" maxlength="300"></label>'+
     '<label>Nome<input id="radarPersonReal" maxlength="300"></label>'+
     '<label>Veículo ou fonte<input id="radarSourceReal" maxlength="300"></label>'+
-    '<label>Manchete<input id="radarHeadlineReal" maxlength="300"></label>'+
+    '<label>Manchete<input id="radarHeadlineReal" maxlength="300"></label>'+ 
+    '<label>Data de publicação da notícia<input id="radarPublishedReal" type="date"></label>'+
     '<label>Link da notícia (HTTPS)<input id="radarUrlReal" type="url" placeholder="https://..." maxlength="1000"></label>'+
     '<label>Classificação<select id="radarCategoryReal"><option value="speculation">Especulação editorial</option><option value="official">Confirmação oficial</option></select></label>'+
     '<label>Índice editorial (0–100)<input id="radarConfidenceReal" type="number" min="0" max="100"></label>'+
@@ -530,7 +533,7 @@ async function adminRefresh(){
     '<p id="radarEditorialMsg" role="status"></p></div><div id="radarAdminRows" class="stack"></div>';
    await loadRadar();
    let editing=null;
-   const clear=()=>{editing=null;for(const id of ['radarMinistryReal','radarPersonReal','radarSourceReal','radarHeadlineReal','radarUrlReal','radarConfidenceReal'])by(id).value='';by('radarCategoryReal').value='speculation';by('radarEditorTitle').textContent='Adicionar cotação';};
+   const clear=()=>{editing=null;for(const id of ['radarMinistryReal','radarPersonReal','radarSourceReal','radarHeadlineReal','radarPublishedReal','radarUrlReal','radarConfidenceReal'])by(id).value='';by('radarCategoryReal').value='speculation';by('radarEditorTitle').textContent='Adicionar cotação';};
    by('radarCancelEdit').onclick=clear;
    const renderAdminRows=()=>{
     by('radarAdminRows').innerHTML=(radar.entries||[]).map((r,i)=>
@@ -548,6 +551,7 @@ async function adminRefresh(){
     const payload={action:editing===null?'add':'update',revision:radar.revision,
      ministry:by('radarMinistryReal').value.trim(),person:by('radarPersonReal').value.trim(),
      source:by('radarSourceReal').value.trim(),headline:by('radarHeadlineReal').value.trim(),
+     publishedAt:by('radarPublishedReal').value,
      url:by('radarUrlReal').value.trim(),category:by('radarCategoryReal').value,confidence:number};
     if(editing!==null)payload.index=editing;
     const button=by('radarPublishReal');button.disabled=true;
@@ -565,7 +569,7 @@ async function adminRefresh(){
      const i=Number(edit.dataset.radarEdit),r=(radar.entries||[])[i];if(!r)return;
      editing=i;
      for(const [id,key] of [['radarMinistryReal','ministry'],['radarPersonReal','person'],['radarSourceReal','source'],
-      ['radarHeadlineReal','headline'],['radarUrlReal','url'],['radarConfidenceReal','confidence']])by(id).value=r[key]??'';
+      ['radarHeadlineReal','headline'],['radarPublishedReal','publishedAt'],['radarUrlReal','url'],['radarConfidenceReal','confidence']])by(id).value=r[key]??'';
      by('radarCategoryReal').value=r.category||'speculation';
      by('radarEditorTitle').textContent='Editar cotação existente';
      return;
