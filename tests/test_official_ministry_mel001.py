@@ -106,6 +106,8 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(m.json.loads(raw)['rows'][0]['n'],'Secretaria Estadual de Seguranca Publica')
         self.assertIn(m.norm('Secretaria Estadual de Seguranca Publica'),
                       self.admin.get('/api/state').json()['state']['published'][0]['ministryAliases'])
+        self.assertIn(m.norm('Secretaria Estadual de Seguranca Publica'),
+                      self.admin.get('/api/state').json()['state']['lockedPastas'])
         fresh=self.admin.get('/api/state').json()
         stale=self.admin.post('/api/ministry-review',json={
             'revision':state['revision'],
@@ -121,6 +123,9 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertIn(m.norm('Secretaria Estadual de Seguranca Publica'),
                       latest['published'][0]['ministryRejected'])
         self.assertEqual(self.admin.get('/api/ranking').json()['ranking'][0]['pts'],before_points)
+        # Rejecting equivalence must not silently reopen the published lock.
+        self.assertIn(m.norm('Secretaria Estadual de Seguranca Publica'),
+                      latest['lockedPastas'])
 
     def test_equivalent_names_score_once_with_no_scoring_engine_changes(self):
         # Register before publishing: published ministries become locked.
