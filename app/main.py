@@ -303,8 +303,11 @@ def validate_final(g):
 def ministry_candidates(c, g):
     """Suggested names only. Never infer or grant aliases automatically."""
     from difflib import SequenceMatcher
-    official=g.get('published',[])+g.get('official',[])
-    known={norm(r.get('n')) for r in official}
+    official_by_name={}
+    for row in g.get('official',[])+g.get('published',[]):
+        official_by_name[norm(row.get('n'))]=row  # Prefer published decisions.
+    official=list(official_by_name.values())
+    known=set(official_by_name)
     suggestions={}
     for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
         for row in json.loads(raw).get('rows',[]):
@@ -521,12 +524,13 @@ def name_review():
         _,g=game(c);g=g or {}; out=[]
         for o in g.get('published',[]):
             target=norm(o.get('person')); pasta=norm(o.get('n'))
+            accepted_pastas={pasta}|{norm(x) for x in o.get('ministryAliases',[])}
             if not target: continue
             counts={}
             for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
                 for r in json.loads(raw).get('rows',[]):
                     name=r.get('person',''); n=norm(name)
-                    if norm(r.get('n'))!=pasta or not n or n==target: continue
+                    if norm(r.get('n')) not in accepted_pastas or not n or n==target: continue
                     counts[name]=counts.get(name,0)+1
             for name,count in counts.items():
                 ratio=SequenceMatcher(None,norm(name),target).ratio()
@@ -541,7 +545,8 @@ def review_name(body:dict):
         o=next((r for r in g.get('published',[]) if norm(r.get('n'))==norm(body.get('pasta'))),None)
         name=norm(body.get('name'))
         if not o or not name or norm(o.get('person'))!=norm(body.get('official')): raise HTTPException(409,'Resultado mudou. Recarregue')
-        if not any(norm(r.get('n'))==norm(o['n']) and norm(r.get('person'))==name for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL") for r in json.loads(raw).get('rows',[])): raise HTTPException(422,'Nome não encontrado nas apostas')
+        valid_ministries={norm(o.get('n'))}|{norm(x) for x in o.get('ministryAliases',[])}
+        if not any(norm(r.get('n')) in valid_ministries and norm(r.get('person'))==name for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL") for r in json.loads(raw).get('rows',[])): raise HTTPException(422,'Nome não encontrado nas apostas')
         aliases=set(o.get('nameAliases',[]))
         if body.get('approve') is True: aliases.add(name)
         else: aliases.discard(name)
