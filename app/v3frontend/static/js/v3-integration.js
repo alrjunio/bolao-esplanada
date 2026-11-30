@@ -377,7 +377,7 @@ async function adminRefresh(){
     '<div class="card"><h3>Infraestrutura</h3><div id="infra"><p class="muted">Métricas de CPU, memória e backups não disponibilizadas nesta API.</p></div></div></div>'+
     '<h2>Menu administrativo</h2><div class="grid two" id="adminMenu">'+adminMenu.map(item=>'<button class="card tile" data-go="'+item[0]+'"><span class="symbol">'+item[1]+'</span><h3>'+item[2]+'</h3><small>'+item[3]+'</small></button>').join('')+'</div>'+
     '<div class="card"><button id="realAdminLogout" type="button">Sair da conta</button></div>'+ 
-    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
+    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><div class="card"><h3>Equivalências entre ministérios</h3><p>Denominações diferentes exigem confirmação individual antes da apuração; os nomes dos participantes permanecem originais.</p><div id="realMinistryReview"></div><button id="realRefreshMinistryReview" type="button">Atualizar equivalências</button><p id="realMinistryReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
    by('realAdminLogout').onclick=logoutToLogin;
    by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
    by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
@@ -397,10 +397,37 @@ async function adminRefresh(){
       try{await send('/api/name-review',{...item,approve:!item.approved});await loadReview()}catch(err){statusLine('realReviewMessage',err.message)}
     };
    }catch(err){statusLine('realReviewMessage',err.message)}};
+   const loadMinistryReview=async()=>{
+    try{
+     const records=await api('/api/ministry-review');
+     by('realMinistryReview').innerHTML=records.map((item,i)=>
+      '<div class="card"><div class="spread"><div><b>'+esc(item.name)+'</b><small> → '+esc(item.official)+' · '+item.count+' palpites · similaridade '+item.similarity+'%</small></div>'+
+      '<span>'+ (item.approved?'Equivalência aprovada':'Não vinculada')+'</span></div>'+
+      '<div class="spread"><button type="button" data-ministry-approve="'+i+'">Confirmar</button>'+
+      '<button type="button" data-ministry-reject="'+i+'">Rejeitar / revogar</button></div></div>').join('')||
+      '<p class="muted">Nenhuma denominação distinta encontrada nos palpites registrados.</p>';
+     by('realMinistryReview').onclick=async ev=>{
+      const button=ev.target.closest('[data-ministry-approve],[data-ministry-reject]');
+      if(!button)return;
+      const i=Number(button.dataset.ministryApprove??button.dataset.ministryReject),item=records[i];
+      const approve=button.hasAttribute('data-ministry-approve');if(!item)return;
+      if(!confirm((approve?'Confirmar':'Rejeitar ou revogar')+' a equivalência "'+item.name+'" → "'+item.official+'"?'))return;
+      button.disabled=true;
+      try{
+       const state=await api('/api/state');
+       await send('/api/ministry-review',{revision:state.revision,official:item.official,name:item.name,approve});
+       await loadMinistryReview();
+       statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':'Equivalência rejeitada/revogada.');
+      }catch(err){statusLine('realMinistryReviewMessage',err.message)}
+      finally{if(button.isConnected)button.disabled=false}
+     };
+    }catch(err){statusLine('realMinistryReviewMessage',err.message)}
+   };
    by('realRefreshCustom').onclick=loadCustom;
    by('realRefreshReview').onclick=loadReview;
+   by('realRefreshMinistryReview').onclick=loadMinistryReview;
    // Optional lookups must never delay registration of the official-results handler.
-   void Promise.allSettled([loadCustom(),loadReview()]);
+   void Promise.allSettled([loadCustom(),loadReview(),loadMinistryReview()]);
   }
   const state=admin.state||{},rows=state.official||[];
   if(by('bloqueios')){
