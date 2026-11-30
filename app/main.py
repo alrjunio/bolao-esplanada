@@ -321,7 +321,8 @@ def ministry_candidates(c, g):
             ratio=SequenceMatcher(None,target,key).ratio()
             result.append(dict(official=o.get('n',''),name=data['name'],
                                count=data['count'],similarity=round(100*ratio),
-                               approved=key in aliases,published=bool(o.get('publishedKey') or o in g.get('published',[]))))
+                               approved=key in aliases,rejected=key in {norm(x) for x in o.get('ministryRejected',[])},
+                               published=bool(o.get('publishedKey') or o in g.get('published',[]))))
     return sorted(result,key=lambda item:(-item['similarity'],item['official'],item['name']))
 
 
@@ -364,9 +365,15 @@ def review_ministry(body:dict):
                 raise HTTPException(409,'Denominação já vinculada à pasta '+str(collision[0]))
         for r in targets:
             existing_aliases={norm(x) for x in r.get('ministryAliases',[]) if norm(x)}
-            if approve and alias!=official: existing_aliases.add(alias)
-            else: existing_aliases.discard(alias)
+            rejected={norm(x) for x in r.get('ministryRejected',[]) if norm(x)}
+            if approve and alias!=official:
+                existing_aliases.add(alias)
+                rejected.discard(alias)
+            else:
+                existing_aliases.discard(alias)
+                if alias!=official: rejected.add(alias)
             r['ministryAliases']=sorted(existing_aliases)
+            r['ministryRejected']=sorted(rejected)
         audit(c,'ministry_review',{'official':official,'alias':alias,'approve':approve})
         c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
                   (revision+1,json.dumps(g,ensure_ascii=False)))
