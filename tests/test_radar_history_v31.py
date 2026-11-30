@@ -1,13 +1,51 @@
 """MEL-003: Radar editorial, provenance, history and legacy preservation.
 Runs exclusively against a temporary SQLite database.
 """
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 from fastapi.testclient import TestClient
-from tests.test_frontend_api_smoke import LaunchFrontendAPI
 from app import main as m
 
 
-class RadarHistoryTests(LaunchFrontendAPI):
+class RadarHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.previous_db=m.DB
+        m.DB=Path(self.temp.name)/'radar.sqlite3'
+        self.env=patch.dict(os.environ,{
+            'INVITE_CODE':'local-test-invite',
+            'ADMIN_USER':'local-test-admin',
+            'ADMIN_PASSWORD':'local-admin-password-only',
+            'COOKIE_SECURE':'0',
+            'DELETION_LEDGER_REQUIRED':'0',
+            'DELETION_LEDGER_PATH':''})
+        self.env.start()
+        self.client=TestClient(m.app)
+
+    def tearDown(self):
+        self.client.close()
+        self.env.stop()
+        m.DB=self.previous_db
+        self.temp.cleanup()
+
+    def initialize_competition(self, reference):
+        admin=TestClient(m.app)
+        try:
+            login=admin.post('/api/login',json={
+                'nick':'local-test-admin','password':'local-admin-password-only'})
+            self.assertEqual(login.status_code,200,login.text)
+            current=admin.get('/api/state').json()
+            state={'reference':reference,'official':[],
+                   'locked':False,'final':False,'total':40,'extras':{}}
+            result=admin.put('/api/state',json={
+                'revision':current['revision'],'state':state})
+            self.assertEqual(result.status_code,200,result.text)
+        finally:
+            admin.close()
+
     def test_legacy_entries_preserved_without_backfilled_history(self):
         self.initialize_competition(['Educação'])
         client=TestClient(m.app)
