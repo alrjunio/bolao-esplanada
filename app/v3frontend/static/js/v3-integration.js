@@ -66,20 +66,53 @@ function setDashboard(){
 }
 async function loadRanking(){
  const n=by('ranking');if(!n)return;
- try{rank=await api('/api/ranking');
- n.innerHTML='<h1>Ranking geral</h1><div class="card"><div class="spread"><h3>Classificação</h3><small>'+rank.participantCount+' participante(s)</small></div><div class="tablewrap"><table><thead><tr><th>Posição</th><th>Participante</th><th>Pontos</th></tr></thead><tbody>'+
- (rank.ranking||[]).map((r,i)=>'<tr><td>'+(i+1)+'º</td><td>'+esc(r.nick)+'</td><td>'+Number(r.pts||0)+'</td></tr>').join('')+'</tbody></table></div></div>';
- if(!(rank.ranking||[]).length)n.innerHTML+='<p class="muted">Nenhum palpite registrado.</p>';
- const confirmations=by('confirmacoes');
- if(confirmations)confirmations.innerHTML='<h1>Últimas confirmações</h1><div class="stack">'+(rank.published||[]).map(r=>'<div class="card"><h3>'+esc(r.n)+'</h3><p>'+esc(r.person||'Aguardando titular')+'</p><small>'+esc(r.source||'Fonte não informada')+'</small></div>').join('')+'</div>';
+ try{
+  rank=await api('/api/ranking');
+  const rows=rank.ranking||[];
+  const podium=rows.length?'<div class="grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">'+[1,0,2].map(i=>{
+   const r=rows[i];if(!r)return '<div class="card" aria-hidden="true"></div>';
+   return '<div class="card" style="text-align:center'+(i===0?';border-color:var(--gold)':'')+'"><span class="'+(i===0?'gold':'muted')+'">'+(i===0?'♜ ':'')+(i+1)+'º</span><h3>'+esc(r.nick)+'</h3><div class="metric">'+Number(r.pts||0)+'</div></div>';
+  }).join('')+'</div>':'';
+  n.innerHTML='<h1>Ranking geral</h1>'+podium+
+    '<div class="card"><div class="spread"><h3>Classificação</h3><small>'+Number(rank.participantCount||0)+' participante(s)</small></div>'+
+    '<div class="tablewrap"><table><thead><tr><th>Posição</th><th>Participante</th><th>Pontos</th></tr></thead><tbody>'+
+    rows.map((r,i)=>'<tr><td>'+(i+1)+'º</td><td>'+esc(r.nick)+'</td><td>'+Number(r.pts||0)+'</td></tr>').join('')+
+    '</tbody></table></div></div>';
+  if(!rows.length)n.innerHTML+='<p class="muted">Nenhum palpite registrado.</p>';
+  const confirmations=by('confirmacoes');
+  if(confirmations)confirmations.innerHTML='<h1>Últimas confirmações</h1><div class="stack">'+(rank.published||[]).map(r=>'<div class="card"><h3>'+esc(r.n)+'</h3><p>'+esc(r.person||'Aguardando titular')+'</p><small>'+esc(r.source||'Fonte não informada')+'</small></div>').join('')+'</div>';
  }catch(e){n.innerHTML='<h1>Ranking geral</h1><p role="status">'+esc(e.message)+'</p>'}
 }
 async function loadRadar(){
  const n=by('radarCards');if(!n)return;
- try{radar=await api('/api/radar');
- n.innerHTML=(radar.entries||[]).map(r=>'<div class="card"><small>'+esc(r.ministry)+'</small><h3>'+esc(r.person)+'</h3><div class="metric red">'+Number(r.confidence||0)+'%</div><small>'+esc(r.source)+'</small></div>').join('')||'<div class="card">Ainda não há cotações editoriais registradas.</div>';
- const rise=by('rise'),fall=by('fall');if(rise)rise.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';if(fall)fall.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';
- const p=by('profile');if(p)p.innerHTML='<h2>Radar editorial</h2><p>Índices manuais, sem caráter oficial e sem uso de palpites privados.</p>';
+ try{
+  radar=await api('/api/radar');
+  const grouped=new Map();
+  for(const r of radar.entries||[]){
+   const name=String(r.ministry||'Ministério não informado');
+   if(!grouped.has(name))grouped.set(name,[]);
+   grouped.get(name).push(r);
+  }
+  n.innerHTML=[...grouped.entries()].map(([ministry,entries])=>
+   '<div class="card"><div class="spread"><h3>▥ '+esc(ministry)+'</h3><small>Radar editorial</small></div>'+
+   entries.map((r)=>{
+    const pct=Math.min(100,Math.max(0,Number(r.confidence)||0));
+    const index=(radar.entries||[]).indexOf(r);
+    return '<div class="row"><div class="spread"><button type="button" class="plain" style="padding:2px 5px" data-radar-index="'+index+'">'+esc(r.person)+'</button><b>'+pct+'%</b></div><div class="bar"><i style="width:'+pct+'%"></i></div><small>'+esc(r.source||'Fonte não informada')+'</small></div>';
+   }).join('')+'</div>'
+  ).join('')||'<div class="card">Ainda não há cotações editoriais registradas.</div>';
+  n.onclick=e=>{
+   const selected=e.target.closest('[data-radar-index]');if(!selected)return;
+   const record=(radar.entries||[])[Number(selected.dataset.radarIndex)];
+   if(!record)return;
+   const profile=by('profile');
+   if(profile)profile.innerHTML='<h2>'+esc(record.person)+'</h2><small>'+esc(record.ministry)+'</small><div class="metric red">'+Math.min(100,Math.max(0,Number(record.confidence)||0))+'%</div><p>'+esc(record.source||'Fonte não informada')+'</p><p class="muted">Índice editorial manual; não constitui pesquisa de opinião nem confirmação oficial.</p>';
+  };
+  const rise=by('rise'),fall=by('fall');
+  if(rise)rise.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';
+  if(fall)fall.innerHTML='<p class="muted">Sem variação histórica apurada.</p>';
+  const p=by('profile');
+  if(p)p.innerHTML='<h2>Radar editorial</h2><p>Selecione um nome para consultar a fonte e o índice editorial. Os índices não utilizam palpites privados.</p>';
  }catch(e){n.textContent=e.message}
 }
 function currentBets(){
@@ -103,12 +136,22 @@ function renderPredictions(){
  }
  const source=currentBets(),frozen=new Set((s.lockedPastas||[]).map(norm));
  const n=by('palpites');const actions=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
- n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Temporada 2027</small></div><button id="realSave">Salvar rascunho</button></div>'+
- '<div class="card"><p>Salve rascunhos ou registre seu palpite. O bloqueio de cada pasta é validado pelo servidor.</p>'+
- '<div class="grid two"><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
- '<div><h3>Palpites complementares</h3>'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]||'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></div></div>'+
+ const completed=source.rows.filter(r=>r.person.trim()&&r.party.trim()&&r.status.trim()).length;
+ const progress=source.rows.length?Math.round(100*completed/source.rows.length):0;
+ n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Monte seu governo</small></div><button id="realSave" type="button">Salvar rascunho</button></div>'+
+ '<div class="card"><div class="spread"><h3>Progresso dos palpites</h3><span id="progressText">'+completed+' de '+source.rows.length+'</span></div><div class="bar"><i id="progressBar" style="width:'+progress+'%"></i></div><small>Seus rascunhos são salvos no servidor. O bloqueio das pastas é respeitado.</small></div>'+
  '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')+'</div>'+
- '<div class="card"><button id="realAdd" '+(s.locked?'disabled':'')+'>Adicionar ministério</button> <button id="realBet" '+(s.locked?'disabled':'')+'>Registrar palpite</button><p id="realStatus" role="status"></p></div>';
+ '<div class="card"><details><summary>Estrutura ministerial e palpites complementares</summary><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
+ '<div class="grid two">'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]??'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></details>'+
+ '<div class="spread"><button id="realAdd" type="button" '+(s.locked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div><p id="realStatus" role="status"></p></div>';
+ const refreshProgress=()=>{
+  const cards=Array.from(by('realRows').querySelectorAll('[data-row]'));
+  const done=cards.filter(card=>['person','party','status'].every(key=>card.querySelector('[data-field="'+key+'"]')?.value.trim())).length;
+  by('progressText').textContent=done+' de '+cards.length;
+  by('progressBar').style.width=(cards.length?100*done/cards.length:0)+'%';
+ };
+ by('realRows').addEventListener('input',refreshProgress);
+ by('realRows').addEventListener('change',refreshProgress);
  function rowInputs(){return Array.from(by('realRows').querySelectorAll('[data-row]')).map(card=>{
   const get=key=>card.querySelector('[data-field="'+key+'"]').value;
   return cleanRow({n:get('n'),a:get('a'),origin:get('origin'),person:get('person'),party:get('party'),status:get('status')});
@@ -149,19 +192,20 @@ function renderPredictions(){
  }
  by('realSave').onclick=()=>persist(false);
  by('realBet').onclick=()=>persist(true);
- by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')};
+ by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('');refreshProgress()};
 }
 function cardRow(r,i,locked){
  const disable=locked?'disabled':'';
- const row=(key,label,body)=>'<label>'+label+body+'</label>';
- const inp=(key,value,readonly)=>'<input data-field="'+key+'" value="'+esc(value)+'" '+(readonly||disable)+'>';
- return '<div class="card form" data-row="'+i+'"><div class="spread"><h3>Ministério '+(i+1)+'</h3><small>'+(locked?'Bloqueado':'Editável')+'</small></div>'+
- row('n','Pasta',inp('n',r.n,''))+
- row('a','Ação',select(['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'],r.a,'data-field="a" '+disable))+
- row('origin','Pasta de origem / relacionada',inp('origin',r.origin,''))+
- row('person','Titular previsto',inp('person',r.person,''))+
- row('party','Partido',select(['',...party],r.party,'data-field="party" '+disable))+
- row('status','Situação',select(['','Permanece','Novo titular'],r.status,'data-field="status" '+disable))+'</div>';
+ const row=(label,body)=>'<label>'+label+body+'</label>';
+ const inp=(key,value)=>'<input data-field="'+key+'" value="'+esc(value)+'" '+disable+'>';
+ return '<div class="card form" data-row="'+i+'"><div class="spread"><h3>'+esc(r.n||'Novo ministério')+'</h3><span class="badge">'+(locked?'Bloqueado':'Aberto')+'</span></div>'+
+ '<input data-field="n" aria-label="Ministério" value="'+esc(r.n)+'" '+disable+'>'+
+ row('Nome do titular',inp('person',r.person))+
+ row('Partido',select(['',...party],r.party,'data-field="party" '+disable))+
+ row('Situação',select(['','Permanece','Novo titular'],r.status,'data-field="status" '+disable))+
+ '<details><summary>Alterações na estrutura ministerial</summary>'+
+ row('Ação',select(['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'],r.a,'data-field="a" '+disable))+
+ row('Pasta de origem / relacionada',inp('origin',r.origin))+'</details></div>';
 }
 async function adminRefresh(){
  try{
