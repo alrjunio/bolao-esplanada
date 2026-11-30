@@ -155,8 +155,8 @@ def write(update:Update):
         if old and old.get('final'):
             raise HTTPException(409,'Apuração finalizada')
         if old and old.get('locked') and not state.get('locked'): raise HTTPException(409,'Rodada encerrada não pode ser reaberta')
-        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory'):
-            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory') else False if k=='extrasLocked' else {})
+        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory','ministryProposals','ministryApprovedDistinct'):
+            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory','ministryProposals','ministryApprovedDistinct') else False if k=='extrasLocked' else {})
         if state.get('final') and not (old or {}).get('final'):
             validate_final(state); state['locked']=True; state['extrasLocked']=True
         # Participant bets are never overwritten by the administrative snapshot.
@@ -360,6 +360,73 @@ def validate_final(g):
     rows=g.get('published',[])
     if not integer(g.get('total'),1) or not rows or any(not r.get('structureConfirmed') or (r.get('a')!='Extinguir' and not all(r.get(k) for k in ('person','party','status'))) for r in rows): raise HTTPException(422,'Publique e confirme todos os resultados antes de finalizar')
     if len([r for r in rows if r.get('a')!='Extinguir'])!=int(g['total']): raise HTTPException(422,'Total oficial deve coincidir com as pastas publicadas não extintas')
+
+@app.post('/api/ministry-proposals')
+def propose_ministry(body:dict,uid=Depends(session)):
+    """Request review without creating a guess, lock exception or scoring entry."""
+    if uid==0: raise HTTPException(403,'Use a conta participante')
+    name=body.get('name','')
+    if not isinstance(name,str) or not 1<=len(name.strip())<=300:
+        raise HTTPException(422,'Informe uma denominação ministerial válida')
+    key=norm(name)
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        revision,g=game(c)
+        if not g or g.get('final') or g.get('locked'):
+            raise HTTPException(409,'Solicitações indisponíveis com a rodada encerrada')
+        if key in _ministry_known_names(g):
+            raise HTTPException(409,'Denominação já reconhecida; confira se a pasta está bloqueada')
+        proposals=list(g.get('ministryProposals',[]))
+        if any(norm(r.get('name'))==key for r in proposals):
+            return {'status':'pending','message':'Denominação já encaminhada para conferência'}
+        if len(proposals)>=200:
+            raise HTTPException(422,'Limite de solicitações de conferência atingido')
+        proposals.append({'name':name.strip(),'status':'pending'})
+        g['ministryProposals']=proposals
+        audit(c,'ministry_proposal',{'name':key})
+        c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
+                  (revision+1,json.dumps(g,ensure_ascii=False)))
+    return {'status':'pending','message':'Solicitação recebida. A pasta só poderá ser usada após conferência.'}
+
+
+@app.get('/api/ministry-proposals',dependencies=[Depends(admin)])
+def pending_ministry_proposals():
+    with connect() as c:
+        _,g=game(c)
+        return (g or {}).get('ministryProposals',[])
+
+
+@app.post('/api/ministry-proposal-review',dependencies=[Depends(admin)])
+def decide_ministry_proposal(body:dict):
+    """Approve truly distinct names or reject them. Similarity never decides."""
+    name=body.get('name','')
+    decision=body.get('decision')
+    if not isinstance(name,str) or not norm(name) or decision not in ('distinct','reject'):
+        raise HTTPException(422,'Informe denominação e decisão administrativa')
+    key=norm(name)
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        revision,g=game(c)
+        if not g or g.get('final'):
+            raise HTTPException(409,'Conferência indisponível após finalização')
+        if body.get('revision')!=revision:
+            raise HTTPException(409,'Outras alterações ocorreram. Atualize a conferência.')
+        proposals=g.get('ministryProposals',[])
+        proposal=next((r for r in proposals if norm(r.get('name'))==key),None)
+        if not proposal or proposal.get('status')!='pending':
+            raise HTTPException(404,'Solicitação pendente não encontrada')
+        approved={norm(x) for x in g.get('ministryApprovedDistinct',[])}
+        if decision=='distinct':
+            if key in _ministry_known_names(g) or key in _ministry_locked_names(g):
+                raise HTTPException(409,'Denominação já vinculada ou bloqueada; não pode ser aprovada como distinta')
+            approved.add(key)
+        proposal['status']='approved-distinct' if decision=='distinct' else 'rejected'
+        g['ministryApprovedDistinct']=sorted(approved)
+        audit(c,'ministry_proposal_review',{'name':key,'decision':decision})
+        c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
+                  (revision+1,json.dumps(g,ensure_ascii=False)))
+    return {'ok':True,'revision':revision+1,'status':proposal['status']}
+
 
 def ministry_candidates(c, g):
     """Suggested names only. Never infer or grant aliases automatically."""
