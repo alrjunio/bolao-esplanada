@@ -48,7 +48,7 @@ function gate(){
   by('real'+(action==='login'?'Login':'Register')).onclick=async()=>{
    const data={nick:by('realNick').value,password:by('realPassword').value,invite:by('realInvite').value};
    if(action==='register'){data.ageConfirmed=by('realAdult').checked;if(!data.ageConfirmed){statusLine('realAuthError','Confirme sua maioridade para se cadastrar.');return}}
-   try{await send('/api/'+action,data);location.reload()}catch(e){statusLine('realAuthError',e.message)}
+   try{const session=await send('/api/'+action,data);location.replace('/v3#'+(session.role==='admin'?'admin':'painel'))}catch(e){statusLine('realAuthError',e.message)}
   };
  }
  by('palpites').innerHTML='<h1>Meus palpites</h1><div class="card">Entre em sua conta para registrar previsões.</div>';
@@ -56,13 +56,17 @@ function gate(){
  goSafe('painel');
 }
 function cleanRow(x){return {n:String(x.n||''),a:String(x.a||'Manter'),origin:String(x.origin||''),person:String(x.person||''),party:String(x.party||''),status:String(x.status||'')}}
+async function logoutToLogin(){
+ try{await send('/api/logout',{});role='anonymous';location.replace('/v3#painel')}
+ catch(e){alert(e.message)}
+}
 function setDashboard(){
  const n=by('painel');if(!n)return;
  const items=[['palpites','✎','Meus palpites','Preencha e salve suas previsões'],['ranking','♜','Ranking geral','Acompanhe os pontos'],['radar','◎','Radar da Esplanada','Registros editoriais'],['confirmacoes','✓','Confirmações','Informações oficialmente publicadas'],['regras','?','Como jogar','Regras e privacidade']];
  n.innerHTML='<div class="hero"><h1>Bolão da Esplanada 2027</h1><p>Preveja • Compita • Conquiste</p></div>'+
  '<div class="grid two">'+items.map(v=>'<button class="card tile" data-go="'+v[0]+'"><span class="symbol">'+v[1]+'</span><h3>'+v[2]+'</h3><small>'+v[3]+'</small></button>').join('')+'</div>'+
  '<div class="card"><button id="realLogout">Sair da conta</button></div>';
- by('realLogout').onclick=async()=>{try{await send('/api/logout',{});location.reload()}catch(e){alert(e.message)}};
+ by('realLogout').onclick=logoutToLogin;
 }
 async function loadRanking(){
  const n=by('ranking');if(!n)return;
@@ -221,7 +225,8 @@ async function adminRefresh(){
       '<p>Não existe estado inicial neste banco. Confira a lista de referência antes de habilitar os resultados, o Radar e os bloqueios.</p>'+
       '<label>Ministérios de referência (um por linha)<textarea id="realInitialMinistries" rows="12"></textarea></label>'+
       '<button id="realInitializeCompetition" type="button">Inicializar competição</button>'+
-      '<p id="realInitMessage" role="status"></p></div>';
+      '<p id="realInitMessage" role="status"></p></div><div class="card"><button id="realAdminLogout" type="button">Sair da conta</button></div>';
+    by('realAdminLogout').onclick=logoutToLogin;
     by('realInitialMinistries').value=fallback.join('\n');
     by('realInitializeCompetition').onclick=async()=>{
      const names=by('realInitialMinistries').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
@@ -265,7 +270,9 @@ async function adminRefresh(){
     '<div class="grid two mobile-full"><div class="card"><h3>Crescimento de participantes</h3><div id="growth"><p class="muted">Histórico diário não disponibilizado nesta API.</p></div></div>'+
     '<div class="card"><h3>Infraestrutura</h3><div id="infra"><p class="muted">Métricas de CPU, memória e backups não disponibilizadas nesta API.</p></div></div></div>'+
     '<h2>Menu administrativo</h2><div class="grid two" id="adminMenu">'+adminMenu.map(item=>'<button class="card tile" data-go="'+item[0]+'"><span class="symbol">'+item[1]+'</span><h3>'+item[2]+'</h3><small>'+item[3]+'</small></button>').join('')+'</div>'+
+    '<div class="card"><button id="realAdminLogout" type="button">Sair da conta</button></div>'+ 
     '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
+   by('realAdminLogout').onclick=logoutToLogin;
    by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
    by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
    const loadCustom=async()=>{try{
@@ -423,7 +430,8 @@ async function start(){
   else {document.querySelectorAll('[data-go="admin"],[data-go="resultados"],[data-go="bloqueios"],[data-go="editorial"]').forEach(n=>n.style.display='none');own=await api('/api/own');renderPredictions()}
   await Promise.all([loadRanking(),loadRadar()]);
   const requested=location.hash.slice(1);
-  if(!requested || requested==='inicio' || !allowed.has(requested) || (role!=='admin' && ['admin','resultados','bloqueios','editorial'].includes(requested)))goSafe('painel');
+  const destination=role==='admin'?'admin':'painel';
+  if(!requested || requested==='inicio' || !window.__v3AllowScreen(requested))goSafe(destination);
   else goSafe(requested);
  }catch(e){
   if(/Entre na sua conta|HTTP 401/.test(e.message))gate();
