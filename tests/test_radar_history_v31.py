@@ -60,10 +60,17 @@ class RadarHistoryTests(unittest.TestCase):
             with m.connect() as conn:
                 revision,state=m.game(conn)
                 self.assertIsNotNone(state)
+                # Initial setup may populate an empty MEL-003 history field.
+                # Remove it explicitly to reproduce a genuinely legacy snapshot.
+                state.pop('radarHistory',None)
                 self.assertNotIn('radarHistory',state)
                 state['radar']=[legacy]
                 conn.execute('UPDATE game SET state=? WHERE id=1',
                              (m.json.dumps(state,ensure_ascii=False),))
+                stored=m.json.loads(conn.execute(
+                    'SELECT state FROM game WHERE id=1').fetchone()[0])
+                self.assertEqual(stored['radar'],[legacy])
+                self.assertNotIn('radarHistory',stored)
             previous=client.get('/api/radar').json()
             self.assertEqual(len(previous['entries']),1)
             self.assertEqual(previous['history'],[])
