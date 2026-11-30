@@ -72,6 +72,7 @@ class RadarHistoryTests(unittest.TestCase):
             self.assertEqual(len(data['history']),1)
             self.assertEqual(data['history'][0]['confidence'],45)
             self.assertEqual(data['entries'][1]['headline'],'Notícia simulada')
+            self.assertEqual(data['entries'][1]['url'],'https://example.org/noticia')
             self.assertEqual(data['entries'][1]['category'],'speculation')
             self.assertTrue(data['entries'][1]['updatedAt'])
         finally:
@@ -99,6 +100,10 @@ class RadarHistoryTests(unittest.TestCase):
             self.assertEqual(updated['entries'][0]['id'],uid)
             self.assertEqual([x['confidence'] for x in updated['history']],[30,55])
             self.assertEqual(updated['entries'][0]['category'],'official')
+            snapshot=client.get('/api/state').json()
+            self.assertEqual(client.put('/api/state',json={
+                'revision':snapshot['revision'],'state':snapshot['state']}).status_code,200)
+            self.assertEqual(len(client.get('/api/radar').json()['history']),2)
             removed=client.post('/api/radar',json={
                 'revision':updated['revision'],'action':'remove','index':0})
             self.assertEqual(removed.status_code,200,removed.text)
@@ -122,6 +127,9 @@ class RadarHistoryTests(unittest.TestCase):
                 'nick':'local-test-admin','password':'local-admin-password-only'}).status_code,200)
             invalid=administrator.post('/api/radar',json=payload)
             self.assertEqual(invalid.status_code,422,invalid.text)
+            bad_date=administrator.post('/api/radar',json={
+                **payload,'url':'https://example.org/article','publishedAt':'2026-13-01'})
+            self.assertEqual(bad_date.status_code,422,bad_date.text)
             self.assertEqual(administrator.get('/api/radar').json()['history'],[])
         finally:
             administrator.close()
