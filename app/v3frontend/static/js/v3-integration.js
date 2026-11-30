@@ -472,9 +472,9 @@ async function adminRefresh(){
     button.disabled=true;
     statusLine('officialMessage','Salvando registro oficial...');
     try{
-     // Use the state already loaded by adminRefresh: issue PUT immediately.
-     // The backend revision check rejects stale concurrent edits with HTTP 409.
-     const latest=admin;
+     // Read a fresh revision immediately before saving; Radar, locks and reviews
+     // share the same game revision and can advance it after adminRefresh().
+     const latest=await api('/api/state');
      if(!latest||!latest.state)throw Error('Inicialize a competição antes de cadastrar resultados.');
      const currentRows=latest.state.official||[];
      if(target!==null && (!rows[target] || norm(currentRows[target]?.n)!==norm(rows[target].n))){
@@ -488,11 +488,19 @@ async function adminRefresh(){
      }
      const updated=currentRows.slice();
      if(target===null)updated.push(entry);else updated[target]={...currentRows[target],...entry};
-     await send('/api/state',{revision:latest.revision,state:{...latest.state,official:updated}},'PUT');
-     statusLine('officialMessage','Registro oficial salvo.');
+     const saved=await send('/api/state',{revision:latest.revision,state:{...latest.state,official:updated}},'PUT');
+     admin.revision=saved.revision;
+     statusLine('officialMessage','Registro oficial salvo. A publicação permanece uma etapa separada.');
      await adminRefresh();
     }catch(err){
-     if(message.isConnected)message.textContent='Falha ao salvar: '+err.message;
+     if(message.isConnected){
+      const msg=String(err.message||'');
+      message.textContent=/Recarregue a página|HTTP 409/.test(msg)?
+       'Outro administrador ou módulo atualizou a apuração durante o salvamento. Os campos foram preservados; revise e tente novamente.':
+       /HTTP 403|Área administrativa/.test(msg)?'Sessão administrativa sem permissão para salvar. Entre novamente com a conta administradora.':
+       /HTTP 422/.test(msg)?'Os dados oficiais foram recusados. Confira pasta, ação e informações obrigatórias.':
+       'Não foi possível salvar o resultado oficial: '+msg;
+     }
     }finally{if(button.isConnected)button.disabled=false}
    };
    by('resultados').onclick=async e=>{
