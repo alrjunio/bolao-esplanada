@@ -300,12 +300,122 @@ def validate_final(g):
     if not integer(g.get('total'),1) or not rows or any(not r.get('structureConfirmed') or (r.get('a')!='Extinguir' and not all(r.get(k) for k in ('person','party','status'))) for r in rows): raise HTTPException(422,'Publique e confirme todos os resultados antes de finalizar')
     if len([r for r in rows if r.get('a')!='Extinguir'])!=int(g['total']): raise HTTPException(422,'Total oficial deve coincidir com as pastas publicadas não extintas')
 
+def ministry_candidates(c, g):
+    """Suggested names only. Never infer or grant aliases automatically."""
+    from difflib import SequenceMatcher
+    official=g.get('published',[])+g.get('official',[])
+    known={norm(r.get('n')) for r in official}
+    suggestions={}
+    for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
+        for row in json.loads(raw).get('rows',[]):
+            name=row.get('n','')
+            key=norm(name)
+            if key and key not in known:
+                suggestions.setdefault(key,dict(name=name,count=0))
+                suggestions[key]['count']+=1
+    result=[]
+    for o in official:
+        target=norm(o.get('n'))
+        aliases={norm(x) for x in o.get('ministryAliases',[])}
+        for key,data in suggestions.items():
+            ratio=SequenceMatcher(None,target,key).ratio()
+            result.append(dict(official=o.get('n',''),name=data['name'],
+                               count=data['count'],similarity=round(100*ratio),
+                               approved=key in aliases,published=bool(o.get('publishedKey') or o in g.get('published',[]))))
+    return sorted(result,key=lambda item:(-item['similarity'],item['official'],item['name']))
+
+
+@app.get('/api/ministry-review',dependencies=[Depends(admin)])
+def ministry_review():
+    with connect() as c:
+        _,g=game(c)
+        return ministry_candidates(c,g or {})
+
+
+@app.post('/api/ministry-review',dependencies=[Depends(admin)])
+def review_ministry(body:dict):
+    """Explicit administrator approval/rejection; original bets remain untouched."""
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        revision,g=game(c)
+        if not g or g.get('final'):
+            raise HTTPException(409,'Apuração finalizada ou ainda não configurada')
+        if body.get('revision')!=revision:
+            raise HTTPException(409,'A lista de ministérios mudou. Atualize a revisão.')
+        official=norm(body.get('official'))
+        alias=norm(body.get('name'))
+        approve=body.get('approve')
+        if not official or not alias or type(approve) is not bool:
+            raise HTTPException(422,'Informe pasta oficial, denominação e decisão')
+        targets=[r for r in g.get('official',[])+g.get('published',[]) if norm(r.get('n'))==official]
+        if not targets: raise HTTPException(404,'Pasta oficial não encontrada')
+        # Accept aliases only if an active registered participant used the denomination.
+        existing={norm(r.get('n')) for (raw,) in c.execute(
+            "SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"
+        ) for r in json.loads(raw).get('rows',[])}
+        if alias not in existing:
+            raise HTTPException(422,'Denominação não encontrada em palpites registrados')
+        if alias!=official:
+            # One participant denomination cannot count toward two distinct ministries.
+            collision=[r.get('n') for r in g.get('official',[])+g.get('published',[])
+                       if norm(r.get('n'))!=official and (norm(r.get('n'))==alias
+                           or alias in {norm(x) for x in r.get('ministryAliases',[])})]
+            if approve and collision:
+                raise HTTPException(409,'Denominação já vinculada à pasta '+str(collision[0]))
+        for r in targets:
+            existing_aliases={norm(x) for x in r.get('ministryAliases',[]) if norm(x)}
+            if approve and alias!=official: existing_aliases.add(alias)
+            else: existing_aliases.discard(alias)
+            r['ministryAliases']=sorted(existing_aliases)
+        audit(c,'ministry_review',{'official':official,'alias':alias,'approve':approve})
+        c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
+                  (revision+1,json.dumps(g,ensure_ascii=False)))
+    return {'revision':revision+1,'ok':True}
+
+
+def canonical_bet_for_scoring(bet, g):
+    """Read-only scoring view: resolve approved ministry aliases, never duplicate rewards."""
+    official=g.get('published',[])
+    by_alias={}
+    for o in official:
+        name=norm(o.get('n'))
+        for alias in [name]+[norm(x) for x in o.get('ministryAliases',[])]:
+            if alias:
+                by_alias.setdefault(alias,set()).add(name)
+    rows=bet.get('rows',[])
+    # Choose exact-name bet rows first, then approved aliases, once per ministry.
+    candidates=[]
+    for index,row in enumerate(rows):
+        name=norm(row.get('n'))
+        target_set=by_alias.get(name,set())
+        if len(target_set)==1:
+            target=next(iter(target_set))
+            candidates.append((0 if name==target else 1,index,target,row))
+        else: candidates.append((2,index,None,row))
+    chosen=set()
+    output=[]
+    for _,index,target,row in sorted(candidates,key=lambda item:(item[0],item[1])):
+        if target:
+            if target in chosen: continue
+            chosen.add(target)
+            original=next(x for x in official if norm(x.get('n'))==target)
+            alias_map={norm(x):norm(original.get('n')) for x in original.get('ministryAliases',[])}
+            # Preserve structural origin unless it has an approved official alias.
+            origin_key=norm(row.get('origin'))
+            resolved_origin=by_alias.get(origin_key,set())
+            origin=next(iter(resolved_origin)) if len(resolved_origin)==1 else row.get('origin','')
+            output.append({**row,'n':original.get('n'),'origin':origin})
+        else:
+            output.append(row.copy())
+    return {**bet,'rows':output}
+
+
 @app.get('/api/ranking')
 def ranking(uid=Depends(session)):
     with connect() as c:
         _,g=game(c);g=g or {};a=[]
         for nick,bet in c.execute("SELECT nick,bet FROM users WHERE status='active' AND bet IS NOT NULL"):
-            try: a.append(dict(nick=nick,**score(json.loads(bet),g)))
+            try: a.append(dict(nick=nick,**score(canonical_bet_for_scoring(json.loads(bet),g),g)))
             except (ValueError,TypeError,KeyError): continue
         # Competitively tied displayed scores remain tied: no unapproved tiebreakers.
         for entry in a:
