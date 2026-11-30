@@ -493,14 +493,21 @@ def edit_radar(body:dict):
             name=body.get('ministry'); person=body.get('person'); source=body.get('source')
             confidence=body.get('confidence')
             headline=body.get('headline','')
+            published_at=body.get('publishedAt','')
             article_url=body.get('url','')
             category=body.get('category','speculation')
             if (not all(isinstance(v,str) and 1<=len(v.strip())<=300 for v in (name,person,source))
                     or type(confidence) is not int or not 0<=confidence<=100
                     or not isinstance(headline,str) or len(headline)>300
+                    or not isinstance(published_at,str) or len(published_at)>10
                     or category not in ('speculation','official')):
                 raise HTTPException(422,'Informe pasta, nome, fonte, categoria e índice entre 0 e 100')
             article_url=_radar_url(article_url)
+            if published_at:
+                from datetime import date
+                try:
+                    if date.fromisoformat(published_at).isoformat()!=published_at: raise ValueError()
+                except ValueError: raise HTTPException(422,'Data de publicação inválida')
             if action=='add':
                 if len(entries)>=100: raise HTTPException(422,'Limite editorial de 100 registros')
                 item_id=secrets.token_hex(12)
@@ -513,7 +520,7 @@ def edit_radar(body:dict):
                 item_id=previous.get('id') or secrets.token_hex(12)
             record=dict(id=item_id,ministry=name.strip(),person=person.strip(),
                         source=source.strip(),headline=headline.strip(),
-                        url=article_url,category=category,confidence=confidence,
+                        publishedAt=published_at,url=article_url,category=category,confidence=confidence,
                         updatedAt=now)
             if previous is None: entries.append(record)
             else: entries[index]={**previous,**record}
@@ -522,7 +529,7 @@ def edit_radar(body:dict):
                                 ministry=record['ministry'],person=record['person'],
                                 confidence=confidence,category=category,
                                 source=record['source'],headline=record['headline'],
-                                url=record['url']))
+                                publishedAt=record['publishedAt'],url=record['url']))
         elif action=='remove':
             index=body.get('index')
             if type(index) is not int or not 0<=index<len(entries):
