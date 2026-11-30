@@ -155,8 +155,8 @@ def write(update:Update):
         if old and old.get('final'):
             raise HTTPException(409,'Apuração finalizada')
         if old and old.get('locked') and not state.get('locked'): raise HTTPException(409,'Rodada encerrada não pode ser reaberta')
-        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar'):
-            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar') else False if k=='extrasLocked' else {})
+        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory'):
+            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory') else False if k=='extrasLocked' else {})
         if state.get('final') and not (old or {}).get('final'):
             validate_final(state); state['locked']=True; state['extrasLocked']=True
         # Participant bets are never overwritten by the administrative snapshot.
