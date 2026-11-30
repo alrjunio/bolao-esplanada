@@ -439,7 +439,7 @@ async function adminRefresh(){
    let editingIndex=null;
    const structural=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
    by('resultados').innerHTML='<h1>Resultados oficiais</h1><div class="card form"><h3 id="officialFormTitle">Adicionar pasta à conferência</h3><label>Pasta<input id="officialName"></label><label>Ação '+select(structural,'Manter','id="officialAction"')+'</label><label>Pasta de origem ou relacionada<input id="officialOrigin"></label><label>Titular<input id="officialPerson"></label><label>Partido'+select(['',...party],'','id="officialParty"')+'</label><label>Situação'+select(['','Permanece','Novo titular'],'','id="officialStatus"')+'</label><label>Fonte oficial<input id="officialSource"></label><label><input id="officialConfirmed" type="checkbox"> Confirmo a conferência da fonte oficial</label><button id="officialAdd" type="button">Salvar registro oficial</button> <button id="officialCancel" type="button">Limpar</button><p id="officialMessage" role="status"></p></div>'+
-    '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p>'+(r.publishedKey?'<small>Resultado já publicado</small>':'<button class="realEditOfficial" type="button" data-index="'+i+'">Editar</button> <button class="realPublish" type="button" data-index="'+i+'">Publicar resultado</button>')+'</div>').join('')+'</div>';
+    '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p>'+(r.publishedKey?'<small>Resultado já publicado</small>':'<button class="realEditOfficial" type="button" data-index="'+i+'">Editar</button> <button class="realPreviewOfficial" type="button" data-index="'+i+'">Prévia da apuração</button> <button class="realPublish" type="button" data-index="'+i+'">Publicar resultado</button>')+'</div>').join('')+'</div>';
    const clearOfficial=()=>{editingIndex=null;['officialName','officialOrigin','officialPerson','officialSource'].forEach(id=>by(id).value='');by('officialAction').value='Manter';by('officialParty').value='';by('officialStatus').value='';by('officialConfirmed').checked=false;by('officialFormTitle').textContent='Adicionar pasta à conferência';};
    by('officialCancel').onclick=clearOfficial;
    const controls=document.createElement('div');
@@ -531,6 +531,16 @@ async function adminRefresh(){
     }finally{if(button.isConnected)button.disabled=false}
    };
    by('resultados').onclick=async e=>{
+    const preview=e.target.closest('.realPreviewOfficial');
+    if(preview){
+     try{
+      const report=await api('/api/official-preview?index='+Number(preview.dataset.index));
+      statusLine('officialMessage','Prévia sem publicação: '+report.affected+' de '+report.participants+
+       ' participante(s) com alteração de pontos; total atual '+report.currentPoints+
+       ' e total simulado '+report.projectedPoints+'. Nenhum dado foi modificado.');
+     }catch(error){statusLine('officialMessage','Não foi possível calcular a prévia: '+error.message)}
+     return;
+    }
     const edit=e.target.closest('.realEditOfficial');
     if(edit){
      const index=Number(edit.dataset.index),item=rows[index];
