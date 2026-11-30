@@ -88,14 +88,19 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(proposed.status_code,200,proposed.text)
         candidate=next(x for x in proposed.json() if x['name']=='Secretaria Estadual de Seguranca Publica')
         self.assertFalse(candidate['approved'])
-        before=self.client.get('/api/ranking')
-        self.assertIn(before.status_code,(401,403))  # participant login required
+        # No unofficial name is matched before an explicit decision.
+        before=self.admin.get('/api/ranking')
+        self.assertEqual(before.status_code,200,before.text)
+        before_points=before.json()['ranking'][0]['pts']
         state=self.admin.get('/api/state').json()
         approved=self.admin.post('/api/ministry-review',json={
             'revision':state['revision'],
             'official':'Secretaria de Segurança Pública',
             'name':'Secretaria Estadual de Seguranca Publica','approve':True})
         self.assertEqual(approved.status_code,200,approved.text)
+        after_rank=self.admin.get('/api/ranking')
+        self.assertEqual(after_rank.status_code,200,after_rank.text)
+        self.assertGreater(after_rank.json()['ranking'][0]['pts'],before_points)
         with m.connect() as db:
             raw=db.execute("SELECT bet FROM users WHERE nick='PlayerOne'").fetchone()[0]
         self.assertEqual(m.json.loads(raw)['rows'][0]['n'],'Secretaria Estadual de Seguranca Publica')
@@ -112,6 +117,10 @@ class OfficialMinistryTests(unittest.TestCase):
             'official':'Secretaria de Segurança Pública',
             'name':'Secretaria Estadual de Seguranca Publica','approve':False})
         self.assertEqual(revoked.status_code,200,revoked.text)
+        latest=self.admin.get('/api/state').json()['state']
+        self.assertIn(m.norm('Secretaria Estadual de Seguranca Publica'),
+                      latest['published'][0]['ministryRejected'])
+        self.assertEqual(self.admin.get('/api/ranking').json()['ranking'][0]['pts'],before_points)
 
     def test_equivalent_names_score_once_with_no_scoring_engine_changes(self):
         # Register before publishing: published ministries become locked.
