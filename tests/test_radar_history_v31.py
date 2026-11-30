@@ -52,12 +52,18 @@ class RadarHistoryTests(unittest.TestCase):
         try:
             self.assertEqual(client.post('/api/login',json={
                 'nick':'local-test-admin','password':'local-admin-password-only'}).status_code,200)
-            current=client.get('/api/state').json()
-            state={**current['state'],'radar':[{
-                'ministry':'Educação','person':'Pessoa antiga',
-                'source':'Fonte legada','confidence':30,'updatedAt':1690000000}]}
-            self.assertEqual(client.put('/api/state',json={
-                'revision':current['revision'],'state':state}).status_code,200)
+            # This legacy fixture predates MEL-003. The public /api/state writer
+            # deliberately protects the Radar field against unrelated updates.
+            # Seed only the isolated test database, never an external database.
+            legacy={'ministry':'Educação','person':'Pessoa antiga',
+                    'source':'Fonte legada','confidence':30,'updatedAt':1690000000}
+            with m.connect() as conn:
+                revision,state=m.game(conn)
+                self.assertIsNotNone(state)
+                self.assertNotIn('radarHistory',state)
+                state['radar']=[legacy]
+                conn.execute('UPDATE game SET state=? WHERE id=1',
+                             (m.json.dumps(state,ensure_ascii=False),))
             previous=client.get('/api/radar').json()
             self.assertEqual(len(previous['entries']),1)
             self.assertEqual(previous['history'],[])
@@ -103,9 +109,17 @@ class RadarHistoryTests(unittest.TestCase):
             snapshot=client.get('/api/state').json()
             self.assertEqual(client.put('/api/state',json={
                 'revision':snapshot['revision'],'state':snapshot['state']}).status_code,200)
-            self.assertEqual(len(client.get('/api/radar').json()['history']),2)
-            removed=client.post('/api/radar',json={
+            current_radar=client.get('/api/radar').json()
+            self.assertEqual(len(current_radar['history']),2)
+            self.assertGreater(current_radar['revision'],updated['revision'])
+            # The unrelated /api/state write advanced the shared revision:
+            # explicitly verify stale writes are still refused with HTTP 409.
+            stale=client.post('/api/radar',json={
                 'revision':updated['revision'],'action':'remove','index':0})
+            self.assertEqual(stale.status_code,409,stale.text)
+            self.assertEqual(client.get('/api/radar').json(),current_radar)
+            removed=client.post('/api/radar',json={
+                'revision':current_radar['revision'],'action':'remove','index':0})
             self.assertEqual(removed.status_code,200,removed.text)
             after=removed.json()
             self.assertEqual(after['entries'],[])
