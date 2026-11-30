@@ -189,6 +189,12 @@ def _ministry_locked_names(g):
     for official in g.get('published',[]):
         frozen.add(norm(official.get('n')))
         frozen.update(norm(x) for x in official.get('ministryAliases',[]) if norm(x))
+    # An explicit pre-publication lock also covers every approved alternative
+    # name, even when no result has yet been published.
+    for official in g.get('official',[])+g.get('published',[]):
+        names={norm(official.get('n'))}|{norm(x) for x in official.get('ministryAliases',[]) if norm(x)}
+        if names & frozen:
+            frozen.update(names)
     return frozen
 
 
@@ -202,27 +208,29 @@ def _validate_ministry_bet_transition(g, new, old):
     locked=_ministry_locked_names(g)
     old_rows=old.get('rows',[]) if isinstance(old,dict) else []
     new_rows=new.get('rows',[]) if isinstance(new,dict) else []
-    old_protected=[json.dumps(row,sort_keys=True,ensure_ascii=False) for row in old_rows
-                   if _ministry_row_protected(row,locked)]
-    new_protected=[json.dumps(row,sort_keys=True,ensure_ascii=False) for row in new_rows
-                   if _ministry_row_protected(row,locked)]
-    if sorted(old_protected)!=sorted(new_protected):
+    from collections import Counter
+    old_protected=Counter(json.dumps(row,sort_keys=True,ensure_ascii=False) for row in old_rows
+                          if _ministry_row_protected(row,locked))
+    new_protected=Counter(json.dumps(row,sort_keys=True,ensure_ascii=False) for row in new_rows
+                          if _ministry_row_protected(row,locked))
+    if old_protected!=new_protected:
         raise HTTPException(409,'Pasta bloqueada ou estrutura relacionada: alterações não permitidas')
     # A new structural row must never name a protected origin. This also
     # forbids changing a pre-existing row to point at a locked origin.
+    old_unknown=Counter(json.dumps(row,sort_keys=True,ensure_ascii=False) for row in old_rows
+                        if norm(row.get('n')) not in known)
+    new_unknown=Counter(json.dumps(row,sort_keys=True,ensure_ascii=False) for row in new_rows
+                        if norm(row.get('n')) not in known)
+    if any(count>old_unknown.get(signature,0) for signature,count in new_unknown.items()):
+        raise HTTPException(409,'Nova denominação ministerial exige conferência administrativa prévia')
     for row in new_rows:
         name=norm(row.get('n'))
         if not name:
             continue  # Kept for non-strict drafts already handled by validate_bet.
         if name in known:
             continue
-        # Old, unresolved guesses remain byte-for-byte intact. They cannot be
-        # silently renamed, duplicated or edited, including through draft writes.
-        signature=json.dumps(row,sort_keys=True,ensure_ascii=False)
-        if any(signature==json.dumps(x,sort_keys=True,ensure_ascii=False)
-               for x in old_rows):
-            continue
-        raise HTTPException(409,'Nova denominação ministerial exige conferência administrativa prévia')
+        # Old, unresolved guesses can only survive unchanged; the Counter
+        # above disallows duplication, creation or content edits.
     # If the proposed name is an already known alias of a locked ministry,
     # the protected-row multiset check above blocks its creation as well.
 
