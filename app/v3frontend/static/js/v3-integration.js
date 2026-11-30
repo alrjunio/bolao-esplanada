@@ -32,6 +32,7 @@ async function api(path,opt){
 const send=(path,payload,method='POST')=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
 let role='anonymous',own=null,admin=null,rank=null,radar=null;
 let predictionsBusy=false;
+let predictionAutosaveTimer=null;
 window.__v3AllowScreen=id=>allowed.has(id)&&!(['admin','resultados','bloqueios','editorial'].includes(id)&&role!=='admin')&&!(id==='palpites'&&role==='admin')&&(role!=='anonymous'||['inicio','painel','regras','radar','confirmacoes'].includes(id));
 function select(options,val,attrs){return '<select '+(attrs||'')+'>'+options.map(v=>'<option value="'+esc(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(v||'Selecione')+'</option>').join('')+'</select>'}
 function goSafe(screen){if(typeof go==='function')go(screen);else location.hash=screen}
@@ -140,22 +141,54 @@ function renderPredictions(){
  }
  const source=currentBets(),frozen=new Set((s.lockedPastas||[]).map(norm));
  const n=by('palpites');const actions=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
+ if(predictionAutosaveTimer!==null){clearTimeout(predictionAutosaveTimer);predictionAutosaveTimer=null;}
  const completed=source.rows.filter(r=>r.person.trim()&&r.party.trim()&&r.status.trim()).length;
  const progress=source.rows.length?Math.round(100*completed/source.rows.length):0;
  n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Monte seu governo</small></div><button id="realSave" type="button">Salvar rascunho</button></div>'+
- '<div class="card"><div class="spread"><h3>Progresso dos palpites</h3><span id="progressText">'+completed+' de '+source.rows.length+'</span></div><div class="bar"><i id="progressBar" style="width:'+progress+'%"></i></div><small>Seus rascunhos são salvos no servidor. O bloqueio das pastas é respeitado.</small></div>'+
+ '<div class="card"><div class="spread"><h3>Progresso dos palpites</h3><span id="progressText">'+completed+' de '+source.rows.length+'</span></div><div class="bar"><i id="progressBar" style="width:'+progress+'%"></i></div><small id="realSaveIndicator" role="status" aria-live="polite">Rascunho carregado do servidor.</small></div>'+ 
+ '<div class="card form"><label>Buscar ministério<input type="search" id="realSearchMinistry" placeholder="Digite o nome do ministério"></label><label>Filtrar palpites<select id="realFilterMinistry"><option value="all">Todos</option><option value="incomplete">Incompletos</option><option value="complete">Completos</option><option value="locked">Bloqueados</option></select></label><small id="realFilterCount" aria-live="polite"></small></div>'+
  '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')+'</div>'+
  '<div class="card"><details><summary>Estrutura ministerial e palpites complementares</summary><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
  '<div class="grid two">'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]??'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></details>'+
  '<div class="spread"><button id="realAdd" type="button" '+(s.locked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div><p id="realStatus" role="status"></p></div>';
+ let dirtyVersion=0,savedVersion=0;
+ const cards=()=>Array.from(by('realRows').querySelectorAll('[data-row]'));
+ const complete=card=>['person','party','status'].every(key=>card.querySelector('[data-field="'+key+'"]')?.value.trim());
  const refreshProgress=()=>{
-  const cards=Array.from(by('realRows').querySelectorAll('[data-row]'));
-  const done=cards.filter(card=>['person','party','status'].every(key=>card.querySelector('[data-field="'+key+'"]')?.value.trim())).length;
-  by('progressText').textContent=done+' de '+cards.length;
-  by('progressBar').style.width=(cards.length?100*done/cards.length:0)+'%';
+  const all=cards(),done=all.filter(complete).length;
+  by('progressText').textContent=done+' de '+all.length;
+  by('progressBar').style.width=(all.length?100*done/all.length:0)+'%';
+  for(const card of all){
+   const badge=card.querySelector('[data-completeness]');
+   if(badge)badge.textContent=card.querySelector('[data-field="person"]')?.disabled?'Bloqueado':complete(card)?'Completo':'Incompleto';
+  }
+  applyMinistryFilter();
  };
- by('realRows').addEventListener('input',refreshProgress);
- by('realRows').addEventListener('change',refreshProgress);
+ const applyMinistryFilter=()=>{
+  const term=norm(by('realSearchMinistry').value),filter=by('realFilterMinistry').value;
+  let shown=0;
+  for(const card of cards()){
+   const isLocked=Boolean(card.querySelector('[data-field="person"]')?.disabled);
+   const matches=norm(card.querySelector('[data-field="n"]').value).includes(term);
+   const selected=filter==='all'||(filter==='locked'&&isLocked)||(filter==='complete'&&complete(card))||(filter==='incomplete'&&!complete(card));
+   card.hidden=!(matches&&selected);
+   if(!card.hidden)shown++;
+  }
+  by('realFilterCount').textContent=shown+' ministério(s) exibido(s)';
+ };
+ by('realSearchMinistry').addEventListener('input',applyMinistryFilter);
+ by('realFilterMinistry').addEventListener('change',applyMinistryFilter);
+ const markDirty=()=>{
+  dirtyVersion++;
+  statusLine('realSaveIndicator','Alterações não salvas. Salvamento automático pendente.');
+  if(predictionAutosaveTimer!==null)clearTimeout(predictionAutosaveTimer);
+  if(!s.locked)predictionAutosaveTimer=setTimeout(()=>{predictionAutosaveTimer=null;void persist(false)},900);
+ };
+ by('realRows').addEventListener('input',()=>{refreshProgress();markDirty()});
+ by('realRows').addEventListener('change',()=>{refreshProgress();markDirty()});
+ for(const id of ['realTotal'])by(id).addEventListener('input',markDirty);
+ n.querySelectorAll('.realExtra').forEach(el=>el.addEventListener('input',markDirty));
+ refreshProgress();
  function rowInputs(){return Array.from(by('realRows').querySelectorAll('[data-row]')).map(card=>{
   const get=key=>card.querySelector('[data-field="'+key+'"]').value;
   return cleanRow({n:get('n'),a:get('a'),origin:get('origin'),person:get('person'),party:get('party'),status:get('status')});
@@ -171,9 +204,18 @@ function renderPredictions(){
   return {nick:s.nick,total:Number(by('realTotal').value||40),rows,extras};
  }
  async function persist(register){
-  if(predictionsBusy)return;
+  if(predictionAutosaveTimer!==null){clearTimeout(predictionAutosaveTimer);predictionAutosaveTimer=null;}
+  if(predictionsBusy){
+   if(register){
+    const retry=()=>{if(!n.isConnected)return;if(predictionsBusy){setTimeout(retry,200);return}void persist(true)};
+    setTimeout(retry,200);
+   }else if(!s.locked){predictionAutosaveTimer=setTimeout(()=>{predictionAutosaveTimer=null;void persist(false)},900)}
+   return;
+  }
   predictionsBusy=true;
+  const savingVersion=dirtyVersion;
   by('realSave').disabled=true;by('realBet').disabled=true;
+  statusLine('realSaveIndicator','Salvando rascunho no servidor...');
   try{
    const state=collect(),previousDraft=own.state.draft||{},previousBet=own.state.bet||{};
    // Each record (draft versus registered bet) has independent frozen state.
@@ -188,21 +230,31 @@ function renderPredictions(){
    const registered=register?assemble(previousBet):own.state.bet||null;
    const r=await send('/api/own',{revision:own.revision,state:{draft,bet:registered}},'PUT');
    own.revision=r.revision;own.state.draft=draft;if(register)own.state.bet=registered;
+   savedVersion=savingVersion;
+   statusLine('realSaveIndicator',dirtyVersion===savedVersion?'Rascunho salvo no servidor.':'Há alterações posteriores ainda não salvas.');
    statusLine('realStatus',register?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.');
   }catch(e){
    statusLine('realStatus',e.message);
-   if(/Recarregue|bloquead|Rodada encerrada/.test(e.message))own=await api('/api/own').catch(()=>own);
-  }finally{predictionsBusy=false;by('realSave').disabled=false;by('realBet').disabled=Boolean(s.locked)}
+   statusLine('realSaveIndicator','Alterações não salvas: '+e.message);
+   // Do not replace the edited DOM or overwrite the draft silently on a conflict.
+  }finally{
+   predictionsBusy=false;
+   if(n.isConnected){by('realSave').disabled=Boolean(s.locked);by('realBet').disabled=Boolean(s.locked)}
+   if(dirtyVersion>savedVersion&&predictionAutosaveTimer===null&&!s.locked){
+    // Retry only after a new edit to avoid an infinite loop on HTTP 403/409.
+    statusLine('realSaveIndicator', 'Existem alterações não salvas. Revise e use Salvar rascunho.');
+   }
+  }
  }
  by('realSave').onclick=()=>persist(false);
  by('realBet').onclick=()=>persist(true);
- by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('');refreshProgress()};
+ by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('');refreshProgress();markDirty()};
 }
 function cardRow(r,i,locked){
  const disable=locked?'disabled':'';
  const row=(label,body)=>'<label>'+label+body+'</label>';
  const inp=(key,value)=>'<input data-field="'+key+'" value="'+esc(value)+'" '+disable+'>';
- return '<div class="card form" data-row="'+i+'"><div class="spread"><h3>'+esc(r.n||'Novo ministério')+'</h3><span class="badge">'+(locked?'Bloqueado':'Aberto')+'</span></div>'+
+ return '<div class="card form" data-row="'+i+'"><div class="spread"><h3>'+esc(r.n||'Novo ministério')+'</h3><span class="badge" data-completeness>'+(locked?'Bloqueado':r.person&&r.party&&r.status?'Completo':'Incompleto')+'</span></div>'+
  '<input data-field="n" aria-label="Ministério" value="'+esc(r.n)+'" '+disable+'>'+
  row('Nome do titular',inp('person',r.person))+
  row('Partido',select(['',...party],r.party,'data-field="party" '+disable))+
