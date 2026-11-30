@@ -420,6 +420,38 @@ def canonical_bet_for_scoring(bet, g):
     return {**bet,'rows':output}
 
 
+@app.get('/api/official-preview',dependencies=[Depends(admin)])
+def official_preview(index:int):
+    """Read-only preview. Does not publish, lock a ministry or mutate the game."""
+    with connect() as c:
+        revision,g=game(c)
+        if not g or g.get('final'):
+            raise HTTPException(409,'Prévia indisponível após a finalização')
+        rows=g.get('official',[])
+        if not 0<=index<len(rows):
+            raise HTTPException(404,'Resultado oficial não encontrado')
+        record=rows[index]
+        if not norm(record.get('n')) or not str(record.get('source','')).strip() or not record.get('structureConfirmed'):
+            raise HTTPException(422,'Preencha a fonte e confirme a estrutura antes da prévia')
+        projected={**g}
+        normalized=norm(record['n'])
+        projected['published']=[r for r in g.get('published',[]) if norm(r.get('n'))!=normalized]+[record.copy()]
+        current_points=projected_points=impacted=0
+        participants=0
+        for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
+            bet=json.loads(raw)
+            before=score(canonical_bet_for_scoring(bet,g),g)['pts']
+            after=score(canonical_bet_for_scoring(bet,projected),projected)['pts']
+            current_points+=max(0,before)
+            projected_points+=max(0,after)
+            impacted+=(before!=after)
+            participants+=1
+        return {'revision':revision,'ministry':record['n'],
+                'participants':participants,'affected':impacted,
+                'currentPoints':current_points,'projectedPoints':projected_points,
+                'previewOnly':True}
+
+
 @app.get('/api/ranking')
 def ranking(uid=Depends(session)):
     with connect() as c:
