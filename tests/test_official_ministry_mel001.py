@@ -148,6 +148,22 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(score(resolved,state),score(one,state))
         self.assertEqual(len(bet['rows']),3)
 
+    def test_preview_is_read_only_and_does_not_publish_or_lock(self):
+        self.register_bet('PreviewParticipant',[self.row('Segurança Pública')])
+        self.save_official('Segurança Pública')
+        before=self.admin.get('/api/state').json()
+        report=self.admin.get('/api/official-preview?index=0')
+        self.assertEqual(report.status_code,200,report.text)
+        summary=report.json()
+        self.assertTrue(summary['previewOnly'])
+        self.assertEqual(summary['participants'],1)
+        self.assertEqual(summary['affected'],1)
+        self.assertGreater(summary['projectedPoints'],summary['currentPoints'])
+        after=self.admin.get('/api/state').json()
+        self.assertEqual(after,before)
+        self.assertEqual(after['state'].get('published',[]),[])
+        self.assertEqual(after['state'].get('lockedPastas',[]),[])
+
     def test_structural_actions_keep_original_data_and_validated_revisions(self):
         for action in ('Criar','Extinguir','Fundir','Dividir','Renomear'):
             with self.subTest(action=action):
