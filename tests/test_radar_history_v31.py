@@ -1,0 +1,93 @@
+"""MEL-003: Radar editorial, provenance, history and legacy preservation.
+Runs exclusively against a temporary SQLite database.
+"""
+import unittest
+from fastapi.testclient import TestClient
+from tests.test_frontend_api_smoke import LaunchFrontendAPI
+from app import main as m
+
+
+class RadarHistoryTests(LaunchFrontendAPI):
+    def test_legacy_entries_preserved_without_backfilled_history(self):
+        self.initialize_competition(['Educação'])
+        client=TestClient(m.app)
+        try:
+            self.assertEqual(client.post('/api/login',json={
+                'nick':'local-test-admin','password':'local-admin-password-only'}).status_code,200)
+            current=client.get('/api/state').json()
+            state={**current['state'],'radar':[{
+                'ministry':'Educação','person':'Pessoa antiga',
+                'source':'Fonte legada','confidence':30,'updatedAt':1690000000}]}
+            self.assertEqual(client.put('/api/state',json={
+                'revision':current['revision'],'state':state}).status_code,200)
+            previous=client.get('/api/radar').json()
+            self.assertEqual(len(previous['entries']),1)
+            self.assertEqual(previous['history'],[])
+            addition=client.post('/api/radar',json={
+                'revision':previous['revision'],'action':'add','ministry':'Saúde',
+                'person':'Pessoa nova','source':'Jornal teste',
+                'headline':'Notícia simulada','url':'https://example.org/noticia',
+                'category':'speculation','confidence':45})
+            self.assertEqual(addition.status_code,200,addition.text)
+            data=addition.json()
+            self.assertEqual(data['entries'][0],previous['entries'][0])
+            self.assertEqual(len(data['history']),1)
+            self.assertEqual(data['history'][0]['confidence'],45)
+            self.assertEqual(data['entries'][1]['headline'],'Notícia simulada')
+            self.assertEqual(data['entries'][1]['category'],'speculation')
+            self.assertTrue(data['entries'][1]['updatedAt'])
+        finally:
+            client.close()
+
+    def test_edit_and_remove_keep_historical_events(self):
+        self.initialize_competition(['Educação'])
+        client=TestClient(m.app)
+        try:
+            client.post('/api/login',json={
+                'nick':'local-test-admin','password':'local-admin-password-only'})
+            before=client.get('/api/radar').json()
+            base={'ministry':'Educação','person':'Nome sintético',
+                  'source':'Jornal teste','headline':'Manchete',
+                  'url':'https://example.org/noticia','category':'speculation'}
+            first=client.post('/api/radar',json={**base,'action':'add',
+                'revision':before['revision'],'confidence':30})
+            self.assertEqual(first.status_code,200,first.text)
+            first=first.json()
+            uid=first['entries'][0]['id']
+            update=client.post('/api/radar',json={**base,'action':'update','index':0,
+                'revision':first['revision'],'confidence':55,'category':'official'})
+            self.assertEqual(update.status_code,200,update.text)
+            updated=update.json()
+            self.assertEqual(updated['entries'][0]['id'],uid)
+            self.assertEqual([x['confidence'] for x in updated['history']],[30,55])
+            self.assertEqual(updated['entries'][0]['category'],'official')
+            removed=client.post('/api/radar',json={
+                'revision':updated['revision'],'action':'remove','index':0})
+            self.assertEqual(removed.status_code,200,removed.text)
+            after=removed.json()
+            self.assertEqual(after['entries'],[])
+            self.assertEqual([x['action'] for x in after['history']],['add','update','remove'])
+            self.assertEqual(client.get('/api/radar').json()['history'],after['history'])
+        finally:
+            client.close()
+
+    def test_editorial_writes_require_admin_and_valid_https(self):
+        self.initialize_competition(['Educação'])
+        before=self.client.get('/api/radar').json()
+        payload={'action':'add','revision':before['revision'],'ministry':'Educação',
+                 'person':'Pessoa sintética','source':'Fonte teste',
+                 'confidence':50,'url':'javascript:alert(1)'}
+        self.assertIn(self.client.post('/api/radar',json=payload).status_code,(401,403))
+        administrator=TestClient(m.app)
+        try:
+            self.assertEqual(administrator.post('/api/login',json={
+                'nick':'local-test-admin','password':'local-admin-password-only'}).status_code,200)
+            invalid=administrator.post('/api/radar',json=payload)
+            self.assertEqual(invalid.status_code,422,invalid.text)
+            self.assertEqual(administrator.get('/api/radar').json()['history'],[])
+        finally:
+            administrator.close()
+
+
+if __name__=='__main__':
+    unittest.main()
