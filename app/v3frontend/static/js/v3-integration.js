@@ -402,7 +402,7 @@ async function adminRefresh(){
      const records=await api('/api/ministry-review');
      by('realMinistryReview').innerHTML=records.map((item,i)=>
       '<div class="card"><div class="spread"><div><b>'+esc(item.name)+'</b><small> → '+esc(item.official)+' · '+item.count+' palpites · similaridade '+item.similarity+'%</small></div>'+
-      '<span>'+ (item.approved?'Equivalência aprovada':'Não vinculada')+'</span></div>'+
+      '<span>'+ (item.approved?'Equivalência aprovada':item.rejected?'Equivalência rejeitada':'Aguardando decisão')+'</span></div>'+
       '<div class="spread"><button type="button" data-ministry-approve="'+i+'">Confirmar</button>'+
       '<button type="button" data-ministry-reject="'+i+'">Rejeitar / revogar</button></div></div>').join('')||
       '<p class="muted">Nenhuma denominação distinta encontrada nos palpites registrados.</p>';
