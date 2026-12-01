@@ -38,14 +38,22 @@ class FrontendIntegration(unittest.TestCase):
         js=self.client.get('/v3-assets/js/v3-integration.js')
         self.assertEqual(js.status_code,200,js.text)
         code=js.text
-        # This lookup used to be awaited before the official-save onclick.
-        # A slow name-review/custom-ministries response left the button inert.
+        # Optional lookups (custom ministries, name review, ministry-name
+        # review and proposals) must never be awaited before the official
+        # results handler is attached.
         self.assertNotIn('await Promise.all([loadCustom(),loadReview()])',code)
-        self.assertIn('void Promise.allSettled([loadCustom(),loadReview()])',code)
+        lookups='void Promise.allSettled([loadCustom(),loadReview(),loadMinistryReview(),loadMinistryProposals()])'
+        self.assertIn(lookups,code)
+        lookup_position=code.index(lookups)
+        handler_position=code.index("by('officialAdd').onclick=async()=>")
+        self.assertLess(lookup_position,handler_position)
+        self.assertNotIn('await Promise.allSettled(',code[:handler_position])
         self.assertIn("by('officialAdd').onclick=async()=>",code)
         self.assertIn("await send('/api/state'",code)
         self.assertIn("Salvando registro oficial",code)
-        self.assertIn("Falha ao salvar:",code)
+        self.assertIn("Não foi possível salvar o resultado oficial:",code)
+        self.assertIn("Outro administrador ou módulo atualizou a apuração",code)
+        self.assertIn("Os campos foram preservados; revise e tente novamente.",code)
 
     def test_legacy_homepage_untouched(self):
         r=self.client.get('/')

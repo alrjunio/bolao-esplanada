@@ -203,7 +203,10 @@ function renderPredictions(){
  '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')+'</div>'+
  '<div class="card"><details><summary>Estrutura ministerial e palpites complementares</summary><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
  '<div class="grid two">'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]??'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></details>'+
- '<div class="spread"><button id="realAdd" type="button" '+(s.locked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div><p id="realStatus" role="status"></p></div>';
+ '<div class="spread"><button id="realAdd" type="button" '+(s.locked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div>'+
+ '<details><summary>Solicitar conferência de ministério novo</summary><label>Denominação proposta<input id="realProposalName" maxlength="300" placeholder="Nome da nova pasta"></label>'+
+ '<button id="realSubmitProposal" type="button">Enviar para conferência administrativa</button><p id="realProposalStatus" role="status"></p></details>'+
+ '<p id="realStatus" role="status"></p></div>';
  let dirtyVersion=0,savedVersion=0;
  const cards=()=>Array.from(by('realRows').querySelectorAll('[data-row]'));
  const complete=card=>['person','party','status'].every(key=>card.querySelector('[data-field="'+key+'"]')?.value.trim());
@@ -300,6 +303,11 @@ function renderPredictions(){
    }
   }
  }
+ by('realSubmitProposal').onclick=async()=>{
+  const name=by('realProposalName').value.trim();if(!name){statusLine('realProposalStatus','Informe a denominação.');return}
+  try{const result=await send('/api/ministry-proposals',{name});statusLine('realProposalStatus',result.message)}
+  catch(e){statusLine('realProposalStatus',e.message)}
+ };
  by('realSave').onclick=()=>persist(false);
  by('realBet').onclick=()=>persist(true);
  by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('');refreshProgress();markDirty()};
@@ -377,7 +385,10 @@ async function adminRefresh(){
     '<div class="card"><h3>Infraestrutura</h3><div id="infra"><p class="muted">Métricas de CPU, memória e backups não disponibilizadas nesta API.</p></div></div></div>'+
     '<h2>Menu administrativo</h2><div class="grid two" id="adminMenu">'+adminMenu.map(item=>'<button class="card tile" data-go="'+item[0]+'"><span class="symbol">'+item[1]+'</span><h3>'+item[2]+'</h3><small>'+item[3]+'</small></button>').join('')+'</div>'+
     '<div class="card"><button id="realAdminLogout" type="button">Sair da conta</button></div>'+ 
-    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
+    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><div class="card"><h3>Equivalências entre ministérios</h3><p>Denominações diferentes exigem confirmação individual antes da apuração; os nomes dos participantes permanecem originais.</p><div id="realMinistryReview"></div><button id="realRefreshMinistryReview" type="button">Atualizar equivalências</button><p id="realMinistryReviewMessage" role="status"></p></div>'+
+    '<div class="card"><h3>Novas denominações pendentes</h3><p>Aprovar como distinta somente após confirmar que não corresponde a uma pasta existente ou bloqueada.</p>'+
+    '<div id="realMinistryProposals"></div><button id="realRefreshMinistryProposals" type="button">Atualizar solicitações</button>'+
+    '<p id="realMinistryProposalsMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
    by('realAdminLogout').onclick=logoutToLogin;
    by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
    by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
@@ -397,10 +408,71 @@ async function adminRefresh(){
       try{await send('/api/name-review',{...item,approve:!item.approved});await loadReview()}catch(err){statusLine('realReviewMessage',err.message)}
     };
    }catch(err){statusLine('realReviewMessage',err.message)}};
+   const loadMinistryReview=async()=>{
+    try{
+     const records=await api('/api/ministry-review');
+     by('realMinistryReview').innerHTML=records.map((item,i)=>
+      '<div class="card"><div class="spread"><div><b>'+esc(item.name)+'</b><small> → '+esc(item.official)+' · '+item.count+' palpites · similaridade '+item.similarity+'%</small></div>'+
+      '<span>'+ (item.approved?'Equivalência aprovada':item.rejected?'Equivalência rejeitada':'Aguardando decisão')+'</span></div>'+
+      '<div class="spread"><button type="button" data-ministry-approve="'+i+'">Confirmar</button>'+
+      '<button type="button" data-ministry-reject="'+i+'">Rejeitar / revogar</button></div></div>').join('')||
+      '<p class="muted">Nenhuma denominação distinta encontrada nos palpites registrados.</p>';
+     by('realMinistryReview').onclick=async ev=>{
+      const button=ev.target.closest('[data-ministry-approve],[data-ministry-reject]');
+      if(!button)return;
+      const i=Number(button.dataset.ministryApprove??button.dataset.ministryReject),item=records[i];
+      const approve=button.hasAttribute('data-ministry-approve');if(!item)return;
+      if(!confirm((approve?'Confirmar':'Rejeitar ou revogar')+' a equivalência "'+item.name+'" → "'+item.official+'"?'))return;
+      button.disabled=true;
+      try{
+       const state=await api('/api/state');
+       await send('/api/ministry-review',{revision:state.revision,official:item.official,name:item.name,approve});
+       await loadMinistryReview();
+       statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':'Equivalência rejeitada/revogada.');
+      }catch(err){statusLine('realMinistryReviewMessage',err.message)}
+      finally{if(button.isConnected)button.disabled=false}
+     };
+    }catch(err){statusLine('realMinistryReviewMessage',err.message)}
+   };
+   const loadMinistryProposals=async()=>{
+    try{
+     const list=await api('/api/ministry-proposals');
+     by('realMinistryProposals').innerHTML=list.map((item,i)=>
+      '<div class="card"><b>'+esc(item.name)+'</b><p>'+esc(item.status)+'</p>'+
+      (item.status==='pending'?'<div class="spread"><button type="button" data-proposal-distinct="'+i+'">Confirmar pasta distinta</button>'+
+       '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div>'+
+       '<label>Possível equivalência (somente sugestão)<select data-proposal-target="'+i+'"><option value="">Escolha a pasta oficial</option>'+
+       (item.suggestions||[]).map(x=>'<option value="'+esc(x.official)+'">'+esc(x.official)+' · similaridade '+x.similarity+'%</option>').join('')+
+       '</select></label><button type="button" data-proposal-alias="'+i+'">Confirmar equivalência selecionada</button>':'')+'</div>').join('')||
+      '<p class="muted">Nenhuma solicitação cadastrada.</p>';
+     by('realMinistryProposals').onclick=async event=>{
+      const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject],[data-proposal-alias]');
+      if(!button)return;
+      const approve=button.hasAttribute('data-proposal-distinct');
+      const alias=button.hasAttribute('data-proposal-alias');
+      const index=Number(approve?button.dataset.proposalDistinct:alias?button.dataset.proposalAlias:button.dataset.proposalReject),item=list[index];
+      if(!item)return;
+      const target=alias?by('realMinistryProposals').querySelector('[data-proposal-target="'+index+'"]')?.value:'';
+      if(alias&&!target){statusLine('realMinistryProposalsMessage','Selecione a pasta oficial para confirmar a equivalência.');return}
+      if(!confirm((alias?'Vincular a '+target:approve?'Reconhecer como distinta':'Rejeitar')+' a denominação '+item.name+'?'))return;
+      button.disabled=true;
+      try{
+       const snapshot=await api('/api/state');
+       if(alias)await send('/api/ministry-review',{revision:snapshot.revision,official:target,name:item.name,approve:true});
+       else await send('/api/ministry-proposal-review',{revision:snapshot.revision,name:item.name,decision:approve?'distinct':'reject'});
+       await loadMinistryProposals();
+       statusLine('realMinistryProposalsMessage','Decisão administrativa registrada.');
+      }catch(error){statusLine('realMinistryProposalsMessage',error.message)}
+      finally{if(button.isConnected)button.disabled=false}
+     };
+    }catch(e){statusLine('realMinistryProposalsMessage',e.message)}
+   };
    by('realRefreshCustom').onclick=loadCustom;
    by('realRefreshReview').onclick=loadReview;
+   by('realRefreshMinistryReview').onclick=loadMinistryReview;
+   by('realRefreshMinistryProposals').onclick=loadMinistryProposals;
    // Optional lookups must never delay registration of the official-results handler.
-   void Promise.allSettled([loadCustom(),loadReview()]);
+   void Promise.allSettled([loadCustom(),loadReview(),loadMinistryReview(),loadMinistryProposals()]);
   }
   const state=admin.state||{},rows=state.official||[];
   if(by('bloqueios')){
@@ -412,7 +484,7 @@ async function adminRefresh(){
    let editingIndex=null;
    const structural=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
    by('resultados').innerHTML='<h1>Resultados oficiais</h1><div class="card form"><h3 id="officialFormTitle">Adicionar pasta à conferência</h3><label>Pasta<input id="officialName"></label><label>Ação '+select(structural,'Manter','id="officialAction"')+'</label><label>Pasta de origem ou relacionada<input id="officialOrigin"></label><label>Titular<input id="officialPerson"></label><label>Partido'+select(['',...party],'','id="officialParty"')+'</label><label>Situação'+select(['','Permanece','Novo titular'],'','id="officialStatus"')+'</label><label>Fonte oficial<input id="officialSource"></label><label><input id="officialConfirmed" type="checkbox"> Confirmo a conferência da fonte oficial</label><button id="officialAdd" type="button">Salvar registro oficial</button> <button id="officialCancel" type="button">Limpar</button><p id="officialMessage" role="status"></p></div>'+
-    '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p>'+(r.publishedKey?'<small>Resultado já publicado</small>':'<button class="realEditOfficial" type="button" data-index="'+i+'">Editar</button> <button class="realPublish" type="button" data-index="'+i+'">Publicar resultado</button>')+'</div>').join('')+'</div>';
+    '<div class="stack">'+rows.map((r,i)=>'<div class="card"><div class="spread"><b>'+esc(r.n)+'</b><small>'+esc(r.person||'Pendente')+'</small></div><p>'+esc(r.source||'Sem fonte')+'</p>'+(r.publishedKey?'<small>Resultado já publicado</small>':'<button class="realEditOfficial" type="button" data-index="'+i+'">Editar</button> <button class="realPreviewOfficial" type="button" data-index="'+i+'">Prévia da apuração</button> <button class="realPublish" type="button" data-index="'+i+'">Publicar resultado</button>')+'</div>').join('')+'</div>';
    const clearOfficial=()=>{editingIndex=null;['officialName','officialOrigin','officialPerson','officialSource'].forEach(id=>by(id).value='');by('officialAction').value='Manter';by('officialParty').value='';by('officialStatus').value='';by('officialConfirmed').checked=false;by('officialFormTitle').textContent='Adicionar pasta à conferência';};
    by('officialCancel').onclick=clearOfficial;
    const controls=document.createElement('div');
@@ -472,9 +544,9 @@ async function adminRefresh(){
     button.disabled=true;
     statusLine('officialMessage','Salvando registro oficial...');
     try{
-     // Use the state already loaded by adminRefresh: issue PUT immediately.
-     // The backend revision check rejects stale concurrent edits with HTTP 409.
-     const latest=admin;
+     // Read a fresh revision immediately before saving; Radar, locks and reviews
+     // share the same game revision and can advance it after adminRefresh().
+     const latest=await api('/api/state');
      if(!latest||!latest.state)throw Error('Inicialize a competição antes de cadastrar resultados.');
      const currentRows=latest.state.official||[];
      if(target!==null && (!rows[target] || norm(currentRows[target]?.n)!==norm(rows[target].n))){
@@ -488,14 +560,32 @@ async function adminRefresh(){
      }
      const updated=currentRows.slice();
      if(target===null)updated.push(entry);else updated[target]={...currentRows[target],...entry};
-     await send('/api/state',{revision:latest.revision,state:{...latest.state,official:updated}},'PUT');
-     statusLine('officialMessage','Registro oficial salvo.');
+     const saved=await send('/api/state',{revision:latest.revision,state:{...latest.state,official:updated}},'PUT');
+     admin.revision=saved.revision;
+     statusLine('officialMessage','Registro oficial salvo. A publicação permanece uma etapa separada.');
      await adminRefresh();
     }catch(err){
-     if(message.isConnected)message.textContent='Falha ao salvar: '+err.message;
+     if(message.isConnected){
+      const msg=String(err.message||'');
+      message.textContent=/Recarregue a página|HTTP 409/.test(msg)?
+       'Outro administrador ou módulo atualizou a apuração durante o salvamento. Os campos foram preservados; revise e tente novamente.':
+       /HTTP 403|Área administrativa/.test(msg)?'Sessão administrativa sem permissão para salvar. Entre novamente com a conta administradora.':
+       /HTTP 422/.test(msg)?'Os dados oficiais foram recusados. Confira pasta, ação e informações obrigatórias.':
+       'Não foi possível salvar o resultado oficial: '+msg;
+     }
     }finally{if(button.isConnected)button.disabled=false}
    };
    by('resultados').onclick=async e=>{
+    const preview=e.target.closest('.realPreviewOfficial');
+    if(preview){
+     try{
+      const report=await api('/api/official-preview?index='+Number(preview.dataset.index));
+      statusLine('officialMessage','Prévia sem publicação: '+report.affected+' de '+report.participants+
+       ' participante(s) com alteração de pontos; total atual '+report.currentPoints+
+       ' e total simulado '+report.projectedPoints+'. Nenhum dado foi modificado.');
+     }catch(error){statusLine('officialMessage','Não foi possível calcular a prévia: '+error.message)}
+     return;
+    }
     const edit=e.target.closest('.realEditOfficial');
     if(edit){
      const index=Number(edit.dataset.index),item=rows[index];
