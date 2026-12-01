@@ -412,8 +412,10 @@ class ConsolidatedLockCenter(unittest.TestCase):
         current=self.admin.get("/api/state").json()
         row=lambda name: {**self.row(name,person="Geraldo Alckmin"),"party":"PSB"}
         official={**row(names[0]),"source":"Fonte sintética","structureConfirmed":True}
+        variants=[official,{**row(names[1]),"source":"Fonte sintética","structureConfirmed":True},
+                  {**row(names[2]),"source":"Fonte sintética","structureConfirmed":True}]
         saved=self.admin.put("/api/state",json={"revision":current["revision"],
-            "state":{**current["state"],"reference":names,"official":[official]}})
+            "state":{**current["state"],"reference":names,"official":variants}})
         self.assertEqual(saved.status_code,200,saved.text)
         self.assertEqual(self.save([row(names[1])]).status_code,200)
         def original():
@@ -429,6 +431,13 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertTrue(any(m.norm(r["name"])==m.norm(names[1]) and r["official"]==names[0] for r in records))
         self.assertEqual(self.admin.post("/api/publish",json={"revision":self.center()["revision"],"index":0}).status_code,200)
         self.assertEqual(self.admin.get("/api/ranking").json()["ranking"][0]["pts"],0)
+        initial={r["key"]:r["blocked"] for r in self.center()["ministries"]}
+        self.assertTrue(initial[m.norm(names[0])])
+        self.assertFalse(initial[m.norm(names[1])])
+        self.assertFalse(initial[m.norm(names[2])])
+        after_publication=self.admin.get("/api/ministry-review").json()
+        self.assertTrue(any(m.norm(r["name"])==m.norm(names[1]) and r["official"]==names[0]
+                            and r["status"]=="pending" for r in after_publication))
         for a in names[:2]:
             for b in names[2:]:
                 self.assertEqual(decide(a,b).status_code,409)
@@ -452,6 +461,56 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertEqual(decide(names[0],names[1],False).status_code,200)
         self.assertIn(m.norm(names[1]),self.admin.get("/api/state").json()["state"]["lockedPastas"])
         self.assertEqual(original(),before)
+
+    def test_dev041_published_results_cannot_be_merged(self):
+        names=["Segurança Pública","Ministério da Segurança Pública","Justiça e Segurança Pública"]
+        current=self.admin.get("/api/state").json()
+        rows=[{**self.row(name),"source":"Fonte sintética","structureConfirmed":True} for name in names]
+        saved=self.admin.put("/api/state",json={"revision":current["revision"],
+            "state":{**current["state"],"reference":names,"official":rows}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        for index in (0,1):
+            response=self.admin.post("/api/publish",json={"revision":self.center()["revision"],"index":index})
+            self.assertEqual(response.status_code,200,response.text)
+        before=self.admin.get("/api/state").json()
+        for target,alias in ((names[0],names[1]),(names[1],names[0])):
+            denied=self.admin.post("/api/ministry-review",json={"revision":before["revision"],
+                "referenceId":m._reference_id(target),"name":alias,"approve":True})
+            self.assertEqual(denied.status_code,409,denied.text)
+        self.assertEqual(self.admin.get("/api/state").json(),before)
+
+    def test_dev041_collective_projection_and_privacy(self):
+        import json
+        import sqlite3
+        principal="Segurança Pública"
+        variant="Ministério da Segurança Pública"
+        distinct="Justiça e Segurança Pública"
+        row=lambda name,person="Geraldo Alckmin": {**self.row(name,person),"party":"PSB"}
+        published=[{**row(principal),"ministryAliases":[m.norm(variant)]},row(distinct)]
+        state={"reference":[principal,variant,distinct],"official":published+[row(variant)],
+               "published":published,"lockedPastas":[m.norm(principal),m.norm(variant),m.norm(distinct)]}
+        with sqlite3.connect(":memory:") as c:
+            c.execute("CREATE TABLE users (status TEXT, bet TEXT, draft TEXT)")
+            bets=[[row(principal),row(variant),row(distinct)],
+                  [row(variant),row(distinct)]]
+            for rows in bets:
+                c.execute("INSERT INTO users VALUES (?,?,?)",("active",json.dumps({"rows":rows}),None))
+            c.execute("INSERT INTO users VALUES (?,?,?)",("inactive",json.dumps({"rows":bets[0]}),None))
+            c.execute("INSERT INTO users VALUES (?,?,?)",("active",None,json.dumps({"rows":bets[0]})))
+            result={x["ministry"]:x for x in m.collective_ministry_counts(c,state)}
+            self.assertEqual(set(result),{principal,distinct})
+            for name in (principal,distinct):
+                self.assertEqual(result[name]["participantCount"],2)
+                self.assertEqual(result[name]["titulars"],[{"name":"Geraldo Alckmin","count":2}])
+            c.execute("INSERT INTO users VALUES (?,?,?)",("active",json.dumps({"rows":[row(principal,"Outro nome")]}),None))
+            suppressed={x["ministry"]:x for x in m.collective_ministry_counts(c,state)}
+            self.assertNotIn(principal,suppressed)
+            self.assertIn(distinct,suppressed)
+        with TestClient(m.app) as anonymous:
+            self.assertEqual(anonymous.get("/api/collective-quotations").status_code,401)
+        self.assertEqual(self.player.get("/api/collective-quotations").json(),{"ministries":[]})
+        self.assertEqual(self.change("lock","Saúde").status_code,200)
+        self.assertEqual(self.player.get("/api/collective-quotations").json(),{"ministries":[]})
 
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
