@@ -226,7 +226,7 @@ function renderPredictions(){
    const proposal=(s.ministryProposalStatuses||{})[name];
    if(badge)badge.textContent=card.querySelector('[data-field="person"]')?.disabled?'Bloqueado':
     proposal==='pending'?'Pendente':proposal==='rejected'?'Rejeitado':
-    proposal==='approved-alias'?'Equivalente':complete(card)?'Completo':'Incompleto';
+    proposal==='approved-alias'?'Equivalente':proposal==='approved-distinct'?'Liberado':complete(card)?'Completo':'Incompleto';
   }
   applyMinistryFilter();
  };
