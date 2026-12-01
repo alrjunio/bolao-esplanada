@@ -199,7 +199,8 @@ function renderPredictions(){
  const knownNames=[...new Set([...(s.draft?.rows||[]),...(s.bet?.rows||[])].map(r=>String(r.person||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
  const completed=source.rows.filter(r=>r.person.trim()&&r.party.trim()&&r.status.trim()).length;
  const progress=source.rows.length?Math.round(100*completed/source.rows.length):0;
- n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Monte seu governo</small></div><button id="realSave" type="button">Salvar rascunho</button></div>'+
+ n.innerHTML='<div class="spread"><div><h1>Meus palpites</h1><small>Monte seu governo</small></div><button id="realSave" type="button" '+(s.locked?'disabled':'')+'>Salvar rascunho</button></div>'+
+ (s.locked?'<div class="card" role="status">Competição bloqueada. Nenhum palpite ou rascunho pode ser alterado.</div>':'')+
  '<div class="card"><div class="spread"><h3>Progresso dos palpites</h3><span id="progressText">'+completed+' de '+source.rows.length+'</span></div><div class="bar"><i id="progressBar" style="width:'+progress+'%"></i></div><small id="realSaveIndicator" role="status" aria-live="polite">Rascunho carregado do servidor.</small></div>'+ 
  '<div class="card form"><label>Buscar ministério<input type="search" id="realSearchMinistry" placeholder="Digite o nome do ministério"></label><label>Filtrar palpites<select id="realFilterMinistry"><option value="all">Todos</option><option value="incomplete">Incompletos</option><option value="complete">Completos</option><option value="locked">Bloqueados</option></select></label><small id="realFilterCount" aria-live="polite"></small></div>'+
  '<datalist id="realKnownNames">'+knownNames.map(x=>'<option value="'+esc(x)+'"></option>').join('')+'</datalist>'+ 
@@ -208,11 +209,11 @@ function renderPredictions(){
  missingLocked.map(x=>'<div class="card" data-locked-notice="'+esc(x.key)+'"><div class="spread"><strong>'+esc(x.name)+'</strong><span class="badge">Bloqueado</span></div>'+
  '<p>Esta pasta está bloqueada. Não é possível registrar novos palpites.</p>'+
  '<small>Informação de bloqueio, não constitui palpite registrado.</small></div>').join('')+'</div>'+
- '<div class="card"><details><summary>Estrutura ministerial e palpites complementares</summary><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
- '<div class="grid two">'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]??'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></details>'+
+ '<div class="card"><details><summary>Estrutura ministerial e palpites complementares</summary><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.locked||s.extrasLocked?'disabled':'')+'></label>'+
+ '<div class="grid two">'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]??'')+'" '+(s.locked||s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></details>'+
  '<div class="spread"><button id="realAdd" type="button" '+(s.locked||s.structureLocked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div>'+
- '<details><summary>Solicitar conferência de ministério novo</summary><label>Denominação proposta<input id="realProposalName" maxlength="300" placeholder="Nome da nova pasta"></label>'+
- '<button id="realSubmitProposal" type="button">Enviar para conferência administrativa</button><p id="realProposalStatus" role="status"></p></details>'+
+ '<details><summary>Solicitar conferência de ministério novo</summary><label>Denominação proposta<input id="realProposalName" maxlength="300" placeholder="Nome da nova pasta" '+(s.locked||s.structureLocked?'disabled':'')+'></label>'+
+ '<button id="realSubmitProposal" type="button" '+(s.locked||s.structureLocked?'disabled':'')+'>Enviar para conferência administrativa</button><p id="realProposalStatus" role="status"></p></details>'+
  '<p id="realStatus" role="status"></p></div>';
  let dirtyVersion=0,savedVersion=0;
  const cards=()=>Array.from(by('realRows').querySelectorAll('[data-row]'));
@@ -278,6 +279,7 @@ function renderPredictions(){
   return {nick:s.nick,total:Number(by('realTotal').value||40),rows,extras};
  }
  async function persist(register){
+  if(s.locked){statusLine('realStatus','Competição bloqueada. Nenhuma alteração enviada.');return;}
   if(predictionAutosaveTimer!==null){clearTimeout(predictionAutosaveTimer);predictionAutosaveTimer=null;}
   if(predictionsBusy){
    if(register){
@@ -582,18 +584,24 @@ async function adminRefresh(){
    const section=by('bloqueios');
    section.innerHTML='<h1>Central de bloqueios</h1><p class="muted">Bloqueios administrativos temporários são separados dos resultados oficiais publicados.</p>'+
     '<div id="lockCenterContent" role="status">Carregando pastas e bloqueios...</div>';
-   async function renderLockCenter(){
+   let lockBusy=false,lockRenderVersion=0;
+   async function renderLockCenter(message=''){
+    const version=++lockRenderVersion;
+    const searchValue=section.querySelector('#lockCenterSearch')?.value||'';
+    const filterValue=section.querySelector('#lockCenterFilter')?.value||'all';
     try{
      const snapshot=await api('/api/lock-center');
-     if(!section.isConnected)return;
+     if(!section.isConnected||version!==lockRenderVersion)return false;
      const records=snapshot.ministries||[];
      section.innerHTML='<h1>Central de bloqueios</h1>'+
       '<div class="grid two"><div class="card"><div class="metric">'+snapshot.open+'</div><small>Pastas efetivamente abertas</small></div>'+
       '<div class="card"><div class="metric red">'+snapshot.blocked+'</div><small>Pastas efetivamente bloqueadas</small></div>'+
       '<div class="card"><div class="metric">'+snapshot.definitiveBlocked+'</div><small>Bloqueios definitivos ou legados</small></div>'+
       '<div class="card"><div class="metric">'+snapshot.temporaryBlocked+'</div><small>Bloqueios administrativos individuais</small></div></div>'+
+      '<p id="lockCenterMessage" role="status" aria-live="polite">'+esc(message)+'</p>'+
+      '<div id="lockCenterConfirmation" class="card" hidden style="display:none"><p id="lockCenterQuestion"></p><div class="spread"><button type="button" id="lockCenterConfirm">Confirmar operação</button><button type="button" id="lockCenterCancel">Cancelar</button></div></div>'+
       '<div class="card"><h3>Bloqueio total da competição</h3>'+
-      '<p>'+(snapshot.fullLock?'Bloqueio total ativo':'Bloqueio total desativado')+'</p>'+
+      '<p id="lockCenterFullStatus">'+(snapshot.permanentFullLock?'Bloqueio total definitivo — não reversível':snapshot.temporaryFullLock?'Bloqueio total ativo':'Bloqueio total desativado')+'</p>'+
       '<button type="button" data-lock-action="'+(snapshot.temporaryFullLock?'unlock_all':'lock_all')+'" '+(snapshot.permanentFullLock?'disabled':'')+'>'+
       (snapshot.temporaryFullLock?'Desativar bloqueio total temporário':'Bloquear toda a competição')+'</button>'+
       '<small>Desativar o bloqueio total não remove bloqueios individuais nem aqueles originados em resultados publicados.</small></div>'+
@@ -619,7 +627,7 @@ async function adminRefresh(){
       (snapshot.operations||[]).map(op=>'<div class="row"><small>'+esc(new Date(op.at*1000).toLocaleString('pt-BR'))+
        ' · '+esc(op.actor)+' · '+esc(op.action.replace('lock_center_',''))+
        (op.ministry?' · '+esc(op.ministry):'')+'</small></div>').join('')+
-      '</div><p id="lockCenterMessage" role="status"></p>';
+      '</div>';
      const apply=()=>{
       const search=norm(by('lockCenterSearch').value),filter=by('lockCenterFilter').value;
       let visible=0;
@@ -634,30 +642,65 @@ async function adminRefresh(){
       }
       by('lockCenterCount').textContent=visible+' de '+records.length+' pastas';
      };
+     by('lockCenterSearch').value=searchValue;
+     by('lockCenterFilter').value=filterValue;
      by('lockCenterSearch').oninput=apply;
      by('lockCenterFilter').onchange=apply;
      apply();
-     section.onclick=async ev=>{
-      const button=ev.target.closest('[data-lock-action]');if(!button||button.disabled)return;
+     const panel=by('lockCenterConfirmation');
+     let pending=null;
+     const showConfirmation=visible=>{panel.hidden=!visible;panel.style.display=visible?'':'none';};
+     const cancel=()=>{pending=null;showConfirmation(false);};
+     by('lockCenterCancel').onclick=()=>{if(!lockBusy){cancel();statusLine('lockCenterMessage','Operação cancelada. Nenhuma alteração realizada.');}};
+     section.onclick=ev=>{
+      const button=ev.target.closest('[data-lock-action]');if(!button||button.disabled||lockBusy)return;
       const action=button.dataset.lockAction;
       const item=button.hasAttribute('data-lock-item')?records[Number(button.dataset.lockItem)]:null;
       const label=action==='lock'?'bloquear':action==='unlock'?'desbloquear':
        action==='lock_all'?'bloquear toda a competição':action==='unlock_all'?'desativar o bloqueio total':
        action==='lock_structure'?'bloquear a estrutura':'desbloquear a estrutura';
-      if(!confirm('Confirmar '+label+(item?' — '+item.name:'')+'?'))return;
-      button.disabled=true;
-      try{
-       const current=await api('/api/lock-center');
-       await send('/api/lock-center',{revision:current.revision,action,confirm:true,...(item?{name:item.name}:{})});
-       await renderLockCenter();
-      }catch(error){statusLine('lockCenterMessage','Operação não concluída: '+error.message)}
-      finally{if(button.isConnected)button.disabled=false}
+      if(button.hasAttribute('data-lock-item')&&!item){statusLine('lockCenterMessage','Pasta indisponível. Atualize a central.');return;}
+      pending={action,revision:snapshot.revision,confirm:true,...(item?{name:item.name}:{})};
+      by('lockCenterQuestion').textContent='Confirmar '+label+(item?' — '+item.name:'')+'?';
+      showConfirmation(true);
+      statusLine('lockCenterMessage','Aguardando confirmação administrativa.');
+      by('lockCenterConfirm').focus();
+      panel.scrollIntoView({block:'nearest'});
      };
+     by('lockCenterConfirm').onclick=async()=>{
+      if(!pending||lockBusy)return;
+      const payload=pending;
+      lockBusy=true;
+      const controls=[...section.querySelectorAll('[data-lock-action],#lockCenterConfirm,#lockCenterCancel')];
+      const disabled=controls.map(el=>el.disabled);controls.forEach(el=>el.disabled=true);
+      statusLine('lockCenterMessage','Enviando operação ao servidor...');
+      let committed=false;
+      try{
+       const response=await send('/api/lock-center',payload);
+       if(response.ok!==true||response.action!==payload.action)throw Error('Resposta inesperada do servidor.');
+       committed=true;
+       const messages={lock_all:'Bloqueio total ativado com sucesso.',unlock_all:'Bloqueio total desativado com sucesso. Bloqueios anteriores preservados.',lock_structure:'Bloqueio estrutural ativado com sucesso.',unlock_structure:'Bloqueio estrutural desativado com sucesso.',lock:'Bloqueio individual ativado com sucesso.',unlock:'Bloqueio individual desativado com sucesso.'};
+       cancel();
+       await renderLockCenter(messages[payload.action]);
+       if(admin)admin.revision=response.revision;
+      }catch(error){
+       cancel();
+       await renderLockCenter((committed?'Operação registrada; atualização incompleta: ':'Operação não confirmada: ')+error.message);
+      }finally{
+       lockBusy=false;
+       controls.forEach((el,i)=>{if(el.isConnected)el.disabled=disabled[i]});
+      }
+     };
+     return true;
     }catch(error){
-     section.innerHTML='<h1>Central de bloqueios</h1><p role="status">Não foi possível consultar a central: '+esc(error.message)+'</p>';
+     if(version!==lockRenderVersion)return false;
+     section.onclick=null;
+     section.innerHTML='<h1>Central de bloqueios</h1><p id="lockCenterMessage" role="status">'+esc((message?message+' ':'')+'Não foi possível consultar a central: '+error.message)+'</p><button type="button" id="lockCenterRetry">Tentar novamente</button>';
+     by('lockCenterRetry').onclick=()=>renderLockCenter();
+     return false;
     }
    }
-   refreshLockCenter=renderLockCenter;
+   refreshLockCenter=()=>lockBusy?Promise.resolve(false):renderLockCenter();
    await renderLockCenter();
   }
   if(by('resultados')){
