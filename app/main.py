@@ -390,8 +390,8 @@ def propose_ministry(body:dict,uid=Depends(session)):
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         revision,g=game(c)
-        if not g or g.get('final') or g.get('locked') or g.get('temporaryFullLock'):
-            raise HTTPException(409,'Solicitações indisponíveis com a rodada encerrada ou bloqueio total ativo')
+        if not g or g.get('final') or g.get('locked') or g.get('temporaryFullLock') or g.get('temporaryStructureLock'):
+            raise HTTPException(409,'Solicitações indisponíveis com bloqueio total ou estrutural ativo')
         if key in _ministry_known_names(g):
             raise HTTPException(409,'Denominação já reconhecida; confira se a pasta está bloqueada')
         proposals=list(g.get('ministryProposals',[]))
@@ -439,6 +439,8 @@ def decide_ministry_proposal(body:dict):
         revision,g=game(c)
         if not g or g.get('final'):
             raise HTTPException(409,'Conferência indisponível após finalização')
+        if g.get('temporaryStructureLock'):
+            raise HTTPException(409,'Estrutura ministerial bloqueada: não é possível aprovar novas denominações')
         if body.get('revision')!=revision:
             raise HTTPException(409,'Outras alterações ocorreram. Atualize a conferência.')
         proposals=g.get('ministryProposals',[])
@@ -502,6 +504,8 @@ def review_ministry(body:dict):
         revision,g=game(c)
         if not g or g.get('final'):
             raise HTTPException(409,'Apuração finalizada ou ainda não configurada')
+        if g.get('temporaryStructureLock'):
+            raise HTTPException(409,'Estrutura ministerial bloqueada: não é possível alterar equivalências')
         if body.get('revision')!=revision:
             raise HTTPException(409,'A lista de ministérios mudou. Atualize a revisão.')
         official=norm(body.get('official'))
