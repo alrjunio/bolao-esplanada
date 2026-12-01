@@ -55,6 +55,19 @@ class FrontendIntegration(unittest.TestCase):
         self.assertIn("Outro administrador ou módulo atualizou a apuração",code)
         self.assertIn("Os campos foram preservados; revise e tente novamente.",code)
 
+    def test_ministry_equivalence_review_separates_pending_from_history(self):
+        js=self.client.get('/v3-assets/js/v3-integration.js')
+        self.assertEqual(js.status_code,200,js.text)
+        code=js.text
+        self.assertIn("api('/api/ministry-review-history')",code)
+        self.assertIn("records.filter(r=>(r.status||'pending')==='pending')",code)
+        self.assertIn("records.filter(r=>(r.status||'pending')!=='pending')",code)
+        self.assertIn("data-ministry-review-toggle",code)
+        self.assertIn("data-ministry-review-actions",code)
+        self.assertIn("await loadMinistryReview()",code)
+        self.assertIn("Histórico de decisões",code)
+        self.assertIn("Pendentes de conferência",code)
+
     def test_legacy_homepage_untouched(self):
         r=self.client.get('/')
         self.assertEqual(r.status_code,200)
