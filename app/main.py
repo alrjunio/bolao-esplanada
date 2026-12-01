@@ -223,6 +223,18 @@ def _validate_ministry_bet_transition(g, new, old):
                         if norm(row.get('n')) not in known)
     if any(count>old_unknown.get(signature,0) for signature,count in new_unknown.items()):
         raise HTTPException(409,'Nova denominação ministerial exige conferência administrativa prévia')
+    # A structural origin with an unreviewed denomination is also unsafe:
+    # otherwise a known new ministry could refer to a locked ministry by
+    # spelling it differently. Preserve genuinely legacy rows only unchanged.
+    old_unknown_origins=Counter(
+        json.dumps(row,sort_keys=True,ensure_ascii=False) for row in old_rows
+        if norm(row.get('origin')) and norm(row.get('origin')) not in known)
+    new_unknown_origins=Counter(
+        json.dumps(row,sort_keys=True,ensure_ascii=False) for row in new_rows
+        if norm(row.get('origin')) and norm(row.get('origin')) not in known)
+    if any(count>old_unknown_origins.get(signature,0)
+           for signature,count in new_unknown_origins.items()):
+        raise HTTPException(409,'Pasta de origem não reconhecida: solicite conferência administrativa')
     # Legacy unresolved guesses survive only unchanged. Approved aliases
     # of locked ministries are covered by the protected-row multiset above.
 
