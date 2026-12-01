@@ -82,8 +82,8 @@ class LockCenterTests(unittest.TestCase):
         self.assertEqual(self.save([original]).status_code,200)
         locked=self.action('lock','Justiça')
         self.assertEqual(locked.status_code,200,locked.text)
-        self.assertIn('justica',self.center()['ministries'][0]['key'] if False else
-                      [r['key'] for r in self.center()['ministries']])
+        self.assertIn('justica',[r['key'] for r in self.center()['ministries']])
+        self.assertIn('justica',self.user.get('/api/own').json()['state']['lockedPastas'])
         changed=self.save([{**original,'person':'Outro'}])
         self.assertEqual(changed.status_code,409,changed.text)
         self.assertEqual(self.user.get('/api/own').json()['state']['bet']['rows'],[original])
@@ -97,6 +97,7 @@ class LockCenterTests(unittest.TestCase):
         self.assertEqual(self.action('lock','Justiça').status_code,200)
         self.assertEqual(self.action('lock_all').status_code,200)
         self.assertTrue(self.center()['temporaryFullLock'])
+        self.assertTrue(self.user.get('/api/own').json()['state']['locked'])
         self.assertEqual(self.save([original]).status_code,409)
         self.assertEqual(self.action('unlock_all').status_code,200)
         center=self.center()
@@ -110,6 +111,7 @@ class LockCenterTests(unittest.TestCase):
         original=self.row('Justiça')
         self.assertEqual(self.save([original]).status_code,200)
         self.assertEqual(self.action('lock_structure').status_code,200)
+        self.assertTrue(self.user.get('/api/own').json()['state']['structureLocked'])
         self.assertEqual(self.save([{**original,'person':'Nome corrigido'}]).status_code,200)
         for row in ({**original,'a':'Renomear'},
                     {**original,'n':'Saúde'},
