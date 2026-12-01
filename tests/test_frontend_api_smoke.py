@@ -128,14 +128,47 @@ class LaunchFrontendAPI(unittest.TestCase):
             {"n":"Ministério Digital","a":"Criar","origin":"","person":"Teste",
              "party":"PT","status":"Novo titular"}]}
         current=self.client.get("/api/own").json()
-        stored=self.client.put("/api/own",json={"revision":current["revision"],
-                  "state":{"draft":bet,"bet":bet}})
-        self.assertEqual(stored.status_code,200,stored.text)
+        before=current["state"]
+        # New names must not bypass the P0 review gate, even via a direct
+        # PUT /api/own; a rejected submission cannot mutate user records.
+        unreviewed=self.client.put("/api/own",json={
+            "revision":current["revision"],"state":{"draft":bet,"bet":bet}})
+        self.assertEqual(unreviewed.status_code,409,unreviewed.text)
+        unchanged=self.client.get("/api/own").json()
+        self.assertEqual(unchanged["revision"],current["revision"])
+        self.assertEqual(unchanged["state"]["draft"],before["draft"])
+        self.assertEqual(unchanged["state"]["bet"],before["bet"])
+
+        request=self.client.post("/api/ministry-proposals",json={
+            "name":"Ministério Digital"})
+        self.assertEqual(request.status_code,200,request.text)
+        self.assertEqual(request.json()["status"],"pending")
+        still_pending=self.client.put("/api/own",json={
+            "revision":current["revision"],"state":{"draft":bet,"bet":bet}})
+        self.assertEqual(still_pending.status_code,409,still_pending.text)
+
         administrator=TestClient(m.app)
         try:
             login=administrator.post("/api/login",json={"nick":"local-test-admin",
                                                         "password":"local-admin-password-only"})
             self.assertEqual(login.status_code,200,login.text)
+            pending=administrator.get("/api/ministry-proposals")
+            self.assertEqual(pending.status_code,200,pending.text)
+            self.assertTrue(any(p["name"]=="Ministério Digital" and p["status"]=="pending"
+                                for p in pending.json()))
+            version=administrator.get("/api/state").json()["revision"]
+            approved=administrator.post("/api/ministry-proposal-review",json={
+                "revision":version,"name":"Ministério Digital",
+                "decision":"distinct"})
+            self.assertEqual(approved.status_code,200,approved.text)
+            self.assertEqual(approved.json()["status"],"approved-distinct")
+
+            stored=self.client.put("/api/own",json={
+                "revision":current["revision"],"state":{"draft":bet,"bet":bet}})
+            self.assertEqual(stored.status_code,200,stored.text)
+            persisted=self.client.get("/api/own").json()["state"]
+            self.assertEqual(persisted["bet"]["rows"],bet["rows"])
+            self.assertEqual(persisted["draft"]["rows"],bet["rows"])
             custom=administrator.get("/api/custom-ministries")
             self.assertEqual(custom.status_code,200,custom.text)
             self.assertIn("Ministério Digital",[r["name"] for r in custom.json()])
