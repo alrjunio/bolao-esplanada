@@ -451,8 +451,7 @@ def pending_ministry_proposals():
                                  similarity=round(100*SequenceMatcher(None,name,norm(x.get('n'))).ratio()))
                             for x in candidates),key=lambda x:-x['similarity'])
             output.append({**item,'suggestions':matches[:5]})
-        return {'pending':[item for item in output if item.get('status')=='pending'],
-                'history':[item for item in output if item.get('status')!='pending']}
+        return output
 
 
 @app.post('/api/ministry-proposal-review',dependencies=[Depends(admin)])
