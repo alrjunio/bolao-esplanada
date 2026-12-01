@@ -412,10 +412,7 @@ async function adminRefresh(){
     '<div class="card"><h3>Infraestrutura</h3><div id="infra"><p class="muted">Métricas de CPU, memória e backups não disponibilizadas nesta API.</p></div></div></div>'+
     '<h2>Menu administrativo</h2><div class="grid two" id="adminMenu">'+adminMenu.map(item=>'<button class="card tile" data-go="'+item[0]+'"><span class="symbol">'+item[1]+'</span><h3>'+item[2]+'</h3><small>'+item[3]+'</small></button>').join('')+'</div>'+
     '<div class="card"><button id="realAdminLogout" type="button">Sair da conta</button></div>'+ 
-    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><div class="card"><h3>Equivalências entre ministérios</h3><p>Denominações diferentes exigem confirmação individual antes da apuração; os nomes dos participantes permanecem originais.</p><div id="realMinistryReview"></div><button id="realRefreshMinistryReview" type="button">Atualizar equivalências</button><p id="realMinistryReviewMessage" role="status"></p></div>'+
-    '<div class="card"><h3>Novas denominações pendentes</h3><p>Aprovar como distinta somente após confirmar que não corresponde a uma pasta existente ou bloqueada.</p>'+
-    '<div id="realMinistryProposals"></div><button id="realRefreshMinistryProposals" type="button">Atualizar solicitações</button>'+
-    '<p id="realMinistryProposalsMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
+    '<h2>Participantes</h2><div id="realUsers" class="stack"></div><div class="card"><h3>Ministérios sugeridos pelos participantes</h3><div id="realCustomMinistries"></div><button id="realRefreshCustom" type="button">Atualizar sugestões</button><p id="realCustomMessage" role="status"></p></div><div class="card"><h3>Revisão de grafias de nomes</h3><div id="realNameReview"></div><button id="realRefreshReview" type="button">Conferir divergências</button><p id="realReviewMessage" role="status"></p></div><div class="card"><h3>Conferência ministerial</h3><p>Analise cada denominação uma única vez. A similaridade apenas sugere vínculos; nenhuma decisão é automática.</p><label>Similaridade mínima das sugestões automáticas (%)<input id="ministrySimilarityMinimum" type="number" min="0" max="100" step="1" value="'+ministrySimilarityMinimum+'"></label><button type="button" id="applyMinistrySimilarity">Aplicar filtro</button><p id="ministrySuggestionCount" role="status"></p><p id="realMinistryFilterMessage" role="status"></p><div id="realMinistryProposals"></div><button id="realRefreshMinistryProposals" type="button">Atualizar solicitações</button><p id="realMinistryProposalsMessage" role="status"></p><div id="realMinistryReview"></div><button id="realRefreshMinistryReview" type="button">Atualizar equivalências</button><p id="realMinistryReviewMessage" role="status"></p></div><p id="adminMessage" role="status"></p>';
    by('realAdminLogout').onclick=logoutToLogin;
    by('realUsers').innerHTML=users.map(u=>'<div class="card"><div class="spread"><b>'+esc(u.nick)+'</b><small>'+esc(u.status)+'</small></div><small>'+(u.registered?'Palpite registrado':'Sem palpite')+'</small><p><button class="realUserAction" data-uid="'+u.id+'" data-action="'+(u.status==='active'?'delete':'activate')+'">'+(u.status==='active'?'Excluir':'Reativar')+'</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="suspend">Suspender</button> <button class="realUserAction" data-uid="'+u.id+'" data-action="purge">Excluir definitivamente</button></p></div>').join('')||'<div class="card">Nenhum participante.</div>';
    by('realUsers').onclick=async ev=>{const b=ev.target.closest('.realUserAction');if(!b)return;const action=b.dataset.action;if(!confirm('Confirmar operação '+action+'?'))return;const payload={action};if(action==='purge'){payload.confirm=prompt('Digite EXCLUIR para confirmar');if(payload.confirm!=='EXCLUIR')return}try{await send('/api/users/'+b.dataset.uid,payload);await adminRefresh()}catch(e){statusLine('adminMessage',e.message)}};
@@ -450,7 +447,9 @@ async function adminRefresh(){
     panel.querySelector('[data-ministry-confirm]').focus();
     panel.scrollIntoView({block:'nearest'});
    });
-   let ministryReviewRequest=0;
+   let ministryReviewRequest=0,ministryProposalRequest=0;
+   let automaticSuggestionCount=0,explicitSuggestionCount=0;
+   const updateMinistrySuggestionCount=()=>statusLine('ministrySuggestionCount',(automaticSuggestionCount+explicitSuggestionCount)+' sugestões automáticas exibidas. O catálogo integral e o histórico não são filtrados.');
    const loadMinistryReview=async()=>{
     const request=++ministryReviewRequest;
     const container=by('realMinistryReview');
@@ -459,8 +458,11 @@ async function adminRefresh(){
       api('/api/ministry-review'),api('/api/ministry-review-history')]);
      if(request!==ministryReviewRequest||container!==by('realMinistryReview'))return;
      const allPending=records.filter(r=>(r.status||'pending')==='pending');
-     const pending=allPending.filter(r=>r.explicitProposal||r.similarity>=ministrySimilarityMinimum)
+     const pending=allPending.filter(r=>!r.explicitProposal&&r.similarity>=ministrySimilarityMinimum)
       .sort((a,b)=>b.similarity-a.similarity);
+     const groups=new Map();
+     pending.forEach((item,i)=>{const key=norm(item.name);if(!groups.has(key))groups.set(key,{name:item.name,items:[]});groups.get(key).items.push({item,i});});
+     automaticSuggestionCount=pending.length;updateMinistrySuggestionCount();
      const decided=records.filter(r=>(r.status||'pending')!=='pending');
      const keyOf=(official,name)=>norm(official)+'|'+norm(name);
      const combined=new Map();
@@ -483,14 +485,10 @@ async function adminRefresh(){
      const statusLabel=status=>status==='approved'?'Aprovada':status==='revoked'?'Revogada':
       status==='rejected'?'Rejeitada':'Pendente';
      by('realMinistryReview').innerHTML=
-      '<label>Similaridade mínima das sugestões automáticas (%)<input id="ministrySimilarityMinimum" type="number" min="0" max="100" step="1" value="'+ministrySimilarityMinimum+'"></label>'+
-      '<button type="button" id="applyMinistrySimilarity">Aplicar filtro</button>'+
-      '<p id="ministrySuggestionCount" role="status">'+pending.length+' de '+allPending.length+' sugestões exibidas. Propostas explícitas e histórico não são filtrados.</p>'+
-      '<h3>Pendentes de conferência ('+pending.length+')</h3>'+
-      (pending.map((item,i)=>'<div class="card"><div class="spread"><div>'+itemTitle(item)+
-       '</div><span class="badge">Pendente</span></div>'+
-       '<div class="spread"><button type="button" data-ministry-pending-approve="'+i+'">Confirmar equivalência</button>'+
-       '<button type="button" data-ministry-pending-reject="'+i+'">Rejeitar equivalência</button></div></div>').join('')||
+      '<h3>Outras denominações em palpites ('+groups.size+')</h3>'+
+      ([...groups.values()].map(group=>'<div class="card" data-automatic-ministry><b>'+esc(group.name)+'</b><span class="badge">Pendente</span>'+
+       group.items.map(({item,i})=>'<div class="row"><small>'+esc(item.official)+' · similaridade '+item.similarity+'%</small><div class="spread"><button type="button" data-ministry-pending-approve="'+i+'">Confirmar equivalência</button>'+
+       '<button type="button" data-ministry-pending-reject="'+i+'">Rejeitar equivalência</button></div></div>').join('')+'</div>').join('')||
        '<p class="muted">Nenhuma equivalência pendente.</p>')+
       '<h3>Histórico de decisões ('+archive.length+')</h3>'+
       (archive.map((item,i)=>'<div class="card"><div class="spread"><div>'+itemTitle(item)+
@@ -507,13 +505,6 @@ async function adminRefresh(){
        radarTimestamp(event.at)+' · '+esc(event.name)+' → '+esc(event.official)+
        ' · '+statusLabel(event.action==='approve'?'approved':event.action==='revoke'?'revoked':'rejected')+
        '</small></div>').join('')+'</details>';
-     by('applyMinistrySimilarity').onclick=async()=>{
-      const input=by('ministrySimilarityMinimum');
-      const value=input.valueAsNumber;
-      if(!Number.isInteger(value)||value<0||value>100){statusLine('realMinistryReviewMessage','Informe um percentual inteiro de 0 a 100.');return}
-      ministrySimilarityMinimum=value;
-      await loadMinistryReview();
-     };
      by('realMinistryReview').onclick=async ev=>{
       const toggle=ev.target.closest('[data-ministry-review-toggle]');
       if(toggle){
@@ -550,32 +541,52 @@ async function adminRefresh(){
     }catch(err){statusLine('realMinistryReviewMessage',err.message)}
    };
    const loadMinistryProposals=async()=>{
+    const request=++ministryProposalRequest,container=by('realMinistryProposals');
     try{
      const list=await api('/api/ministry-proposals');
+     if(request!==ministryProposalRequest||container!==by('realMinistryProposals'))return;
      const pending=list.filter(item=>item.status==='pending');
      const history=list.filter(item=>item.status!=='pending');
-     by('realMinistryProposals').innerHTML='<h3>Pendentes de conferência ('+pending.length+')</h3>'+pending.map((item,i)=>
-      '<div class="card"><b>'+esc(item.name)+'</b><p>'+esc(item.status)+'</p>'+
-      (item.status==='pending'?'<label>Denominação principal da nova referência<input maxlength="300" data-proposal-reference="'+i+'" value="'+esc(item.name)+'"></label><div class="spread"><button type="button" data-proposal-distinct="'+i+'">Criar ministério de referência</button>'+
-       '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div>'+
-       '<label>Pesquisar referência cadastrada<input type="search" data-proposal-search="'+i+'" placeholder="Filtrar ministérios pelo nome"></label><label>Selecione o ministério de destino<select data-proposal-target="'+i+'"><option value="">Escolha o ministério existente</option>'+
-       (item.suggestions||[]).map(x=>'<option value="'+esc(x.referenceId)+'">'+esc(x.official)+' · similaridade '+x.similarity+'%</option>').join('')+
-       '</select></label><button type="button" data-proposal-alias="'+i+'">Vincular a ministério existente</button>':'')+'</div>').join('')+
+     const suggestionsFor=item=>(item.suggestions||[]).filter(x=>x.similarity>=ministrySimilarityMinimum).sort((a,b)=>b.similarity-a.similarity);
+     explicitSuggestionCount=pending.reduce((count,item)=>count+suggestionsFor(item).length,0);updateMinistrySuggestionCount();
+     const previous=new Map([...container.querySelectorAll('[data-ministry-proposal-card]')].map(card=>[card.dataset.ministryProposalCard,{name:card.querySelector('[data-proposal-reference]')?.value,search:card.querySelector('[data-proposal-search]')?.value,target:card.querySelector('[data-proposal-target]')?.value}]));
+     const options=(item,term='')=>'<option value="">Escolha o ministério existente</option>'+(item.suggestions||[]).filter(x=>norm(x.official).includes(norm(term))).map(x=>'<option value="'+esc(x.referenceId)+'">'+esc(x.official)+'</option>').join('');
+     container.innerHTML='<h3>Pendentes de conferência ('+pending.length+')</h3>'+pending.map((item,i)=>
+      '<div class="card" data-ministry-proposal-card="'+esc(norm(item.name))+'"><b>'+esc(item.name)+'</b><p>Pendente</p>'+
+      '<h3>Sugestões automáticas ('+suggestionsFor(item).length+')</h3><div data-proposal-automatic="'+i+'">'+
+       (suggestionsFor(item).map(x=>'<div class="spread"><small>'+esc(x.official)+' · '+x.similarity+'%</small><button type="button" data-proposal-suggestion="'+i+'" data-reference-id="'+esc(x.referenceId)+'">Selecionar</button></div>').join('')||'<p class="muted">Nenhuma sugestão atinge '+ministrySimilarityMinimum+'%. Pesquise no catálogo integral ou crie uma referência.</p>')+'</div>'+
+       '<label>Pesquisar no catálogo integral<input type="search" data-proposal-search="'+i+'" placeholder="Filtrar ministérios pelo nome"></label><label>Selecione o ministério de destino<select data-proposal-target="'+i+'">'+options(item)+'</select></label><button type="button" data-proposal-alias="'+i+'">Vincular a ministério existente</button>'+
+       '<label>Denominação principal da nova referência<input maxlength="300" data-proposal-reference="'+i+'" value="'+esc(item.name)+'"></label><div class="spread"><button type="button" data-proposal-distinct="'+i+'">Criar ministério de referência</button>'+
+       '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div></div>').join('')+
       (pending.length?'':'<p class="muted">Nenhuma solicitação pendente.</p>')+
       '<details><summary>Histórico de conferências ('+history.length+')</summary>'+history.map(item=>
        '<div class="row"><strong>'+esc(item.name)+'</strong> — '+esc(item.status==='approved-distinct'?'Liberado como distinto':
         item.status==='approved-alias'?'Equivalente':item.status==='rejected'?'Rejeitado':item.status)+(item.referenceName?' · Referência: '+esc(item.referenceName):'')+'</div>').join('')+'</details>'+
       '<p class="muted">Criar referência não publica resultado, não altera a estrutura original nem concede pontos.</p>';
-     by('realMinistryProposals').oninput=event=>{
+     pending.forEach((item,i)=>{
+      const saved=previous.get(norm(item.name));if(!saved)return;
+      const principal=container.querySelector('[data-proposal-reference="'+i+'"]'),search=container.querySelector('[data-proposal-search="'+i+'"]'),target=container.querySelector('[data-proposal-target="'+i+'"]');
+      if(saved.name!==undefined)principal.value=saved.name;
+      search.value=saved.search||'';target.innerHTML=options(item,search.value);
+      if([...target.options].some(x=>x.value===saved.target))target.value=saved.target;
+     });
+     container.oninput=event=>{
       const input=event.target.closest('[data-proposal-search]');if(!input)return;
       const index=Number(input.dataset.proposalSearch),item=pending[index];
       const list=by('realMinistryProposals').querySelector('[data-proposal-target="'+index+'"]');
       if(!item||!list)return;
       const selected=list.value,term=norm(input.value);
-      list.innerHTML='<option value="">Escolha o ministério existente</option>'+(item.suggestions||[]).filter(x=>norm(x.official).includes(term)).map(x=>'<option value="'+esc(x.referenceId)+'">'+esc(x.official)+'</option>').join('');
+      list.innerHTML=options(item,term);
       if([...list.options].some(x=>x.value===selected))list.value=selected;
      };
-     by('realMinistryProposals').onclick=async event=>{
+     container.onclick=async event=>{
+      const suggestion=event.target.closest('[data-proposal-suggestion]');
+      if(suggestion&&!ministryDecisionBusy){
+       const i=Number(suggestion.dataset.proposalSuggestion),item=pending[i];
+       if(!item||!suggestionsFor(item).some(x=>x.referenceId===suggestion.dataset.referenceId))return;
+       const search=container.querySelector('[data-proposal-search="'+i+'"]'),target=container.querySelector('[data-proposal-target="'+i+'"]');
+       search.value='';target.innerHTML=options(item);target.value=suggestion.dataset.referenceId;return;
+      }
       const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject],[data-proposal-alias]');
       if(!button||ministryDecisionBusy)return;
       const approve=button.hasAttribute('data-proposal-distinct');
@@ -609,6 +620,13 @@ async function adminRefresh(){
     admin=await api('/api/state');
     await loadMinistryReview();
     await Promise.all([loadMinistryProposals(),loadCustom(),refreshLockCenter()]);
+   };
+   by('applyMinistrySimilarity').onclick=async()=>{
+    if(ministryDecisionBusy)return;
+    const value=by('ministrySimilarityMinimum').valueAsNumber;
+    if(!Number.isInteger(value)||value<0||value>100){statusLine('realMinistryFilterMessage','Informe um percentual inteiro de 0 a 100.');return;}
+    ministrySimilarityMinimum=value;statusLine('realMinistryFilterMessage','');
+    await Promise.all([loadMinistryReview(),loadMinistryProposals()]);
    };
    by('realRefreshCustom').onclick=loadCustom;
    by('realRefreshReview').onclick=loadReview;
