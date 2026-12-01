@@ -788,7 +788,7 @@ def review_ministry(body:dict):
     return {'revision':revision+1,'ok':True}
 
 
-def canonical_bet_for_scoring(bet, g):
+def canonical_bet_for_scoring(bet, g, provenance=None):
     """Read-only scoring view: resolve approved ministry aliases, never duplicate rewards."""
     official=g.get('published',[])
     by_alias={}
@@ -829,6 +829,7 @@ def canonical_bet_for_scoring(bet, g):
             output.append({**row,'n':original.get('n'),'origin':origin})
         else:
             output.append(row.copy())
+        if provenance is not None: provenance.append(index)
     return {**bet,'rows':output}
 
 
@@ -927,6 +928,62 @@ def official_preview(index:int):
                 'participants':participants,'affected':impacted,
                 'currentPoints':current_points,'projectedPoints':projected_points,
                 'previewOnly':True}
+
+
+def individual_apuration(bet,g):
+    provenance=[]
+    projected=canonical_bet_for_scoring(bet,g,provenance)
+    trace=[]
+    result=score(projected,g,trace)
+    published={norm(r.get('n')):r for r in g.get('published',[]) if r.get('source','').strip()}
+    rows=[]
+    original_rows=bet.get('rows',[])
+    for i,row in enumerate(projected.get('rows',[])):
+        original=original_rows[provenance[i]]
+        official=published.get(norm(row.get('n')))
+        entries=[e for e in trace if e['rowIndex']==i]
+        rows.append({'id':_reference_id(original.get('n')),'original':original,
+                     'canonicalName':row.get('n'),'canonicalOrigin':row.get('origin'),
+                     'official':official,'criteria':entries,'points':sum(e['points'] for e in entries),
+                     'status':'apured' if official or g.get('final') else 'pending'})
+    selected=set(provenance)
+    for i,original in enumerate(original_rows):
+        if i not in selected:
+            rows.append({'id':_reference_id(original.get('n')),'original':original,
+                         'canonicalName':None,'official':None,'criteria':[],'points':0,
+                         'status':'not-counted'})
+    general=[e for e in trace if e['rowIndex'] is None]
+    return {'rawPoints':result['pts'],'points':max(0,result['pts']),
+            'floorAdjustment':max(0,-result['pts']),'rows':rows,'generalCriteria':general,
+            'predictedTotal':bet.get('total'),'officialTotal':g.get('total') if g.get('final') else None,
+            'final':bool(g.get('final'))}
+
+
+@app.get('/api/my-apuration')
+def my_apuration(uid=Depends(session)):
+    if not uid: raise HTTPException(403,'Disponível apenas para participantes')
+    with connect() as c:
+        c.execute('BEGIN')
+        revision,g=game(c);g=g or {}
+        user=c.execute("SELECT nick,bet,account_uuid FROM users WHERE id=? AND status='active'",(uid,)).fetchone()
+        if not user: raise HTTPException(403,'Conta indisponível')
+        nick,raw,identity=user
+        if not raw:
+            return {'hasBet':False,'revision':revision,'points':0,'position':None,'rows':[]}
+        bet=json.loads(raw)
+        result=individual_apuration(bet,g)
+        higher=0
+        for (other,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
+            try: higher+=max(0,score(canonical_bet_for_scoring(json.loads(other),g),g)['pts'])>result['points']
+            except (ValueError,TypeError,KeyError): continue
+        saved=None
+        for ts,detail in c.execute("SELECT ts,detail FROM audit WHERE action='bet_update' ORDER BY id DESC"):
+            event=json.loads(detail)
+            if event.get('account_uuid')==identity and event.get('bet')==bet and event.get('previous')!=bet:
+                saved=ts;break
+        return {**result,'hasBet':True,'revision':revision,'position':higher+1,
+                'savedAt':saved,'apuredCount':sum(r['status']=='apured' for r in result['rows']),
+                'pendingCount':sum(r['status']=='pending' for r in result['rows'])}
 
 
 @app.get('/api/ranking')
