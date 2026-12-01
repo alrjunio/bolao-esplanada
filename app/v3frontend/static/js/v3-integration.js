@@ -476,9 +476,79 @@ async function adminRefresh(){
   }
   const state=admin.state||{},rows=state.official||[];
   if(by('bloqueios')){
-   by('bloqueios').innerHTML='<h1>Bloqueios ministeriais</h1><div class="card"><label>Nome da pasta<input id="realLockName"></label><button id="realLock">Bloquear pasta</button><p id="realLockMessage" role="status"></p></div>'+
-   '<div class="card">'+(state.lockedPastas||[]).map(s=>'<div class="row">'+esc(s)+'</div>').join('')+'</div>';
-   by('realLock').onclick=async()=>{const name=by('realLockName').value.trim();if(!name)return;try{await send('/api/lock-pasta',{revision:admin.revision,names:[name]});await adminRefresh()}catch(e){statusLine('realLockMessage',e.message)}};
+   const section=by('bloqueios');
+   section.innerHTML='<h1>Central de bloqueios</h1><p class="muted">Bloqueios administrativos temporários são separados dos resultados oficiais publicados.</p>'+
+    '<div id="lockCenterContent" role="status">Carregando pastas e bloqueios...</div>';
+   async function renderLockCenter(){
+    try{
+     const snapshot=await api('/api/lock-center');
+     if(!section.isConnected)return;
+     const records=snapshot.ministries||[];
+     section.innerHTML='<h1>Central de bloqueios</h1>'+
+      '<div class="grid two"><div class="card"><div class="metric">'+snapshot.open+'</div><small>Pastas abertas individualmente</small></div>'+
+      '<div class="card"><div class="metric red">'+snapshot.blocked+'</div><small>Pastas com bloqueio individual</small></div></div>'+
+      '<div class="card"><h3>Bloqueio total da competição</h3>'+
+      '<p>'+(snapshot.fullLock?'Bloqueio total ativo':'Bloqueio total desativado')+'</p>'+
+      '<button type="button" data-lock-action="'+(snapshot.temporaryFullLock?'unlock_all':'lock_all')+'" '+(snapshot.permanentFullLock?'disabled':'')+'>'+
+      (snapshot.temporaryFullLock?'Desativar bloqueio total temporário':'Bloquear toda a competição')+'</button>'+
+      '<small>Desativar o bloqueio total não remove bloqueios individuais nem aqueles originados em resultados publicados.</small></div>'+
+      '<div class="card"><h3>Estrutura ministerial</h3>'+
+      '<p>'+(snapshot.structureLock?'Alterações estruturais temporariamente bloqueadas':'Controle estrutural temporário desativado')+'</p>'+
+      '<button type="button" data-lock-action="'+(snapshot.structureLock?'unlock_structure':'lock_structure')+'">'+
+      (snapshot.structureLock?'Liberar estrutura ministerial':'Bloquear estrutura ministerial')+'</button>'+
+      '<small>O controle estrutural limita criação e mudanças de nome, ação ou origem; não modifica os dados já registrados.</small></div>'+
+      '<div class="card form"><label>Pesquisar ministério<input type="search" id="lockCenterSearch" placeholder="Nome ou denominação equivalente"></label>'+
+      '<label>Filtrar situação<select id="lockCenterFilter"><option value="all">Todos</option><option value="open">Abertos</option><option value="blocked">Bloqueados</option><option value="definitive">Definitivos</option><option value="temporary">Temporários</option><option value="review">Pendentes de conferência</option></select></label>'+
+      '<small id="lockCenterCount"></small></div>'+
+      '<div id="lockCenterRows" class="stack">'+records.map((r,i)=>
+       '<div class="card" data-lock-row="'+i+'"><div class="spread"><div><h3>'+esc(r.name)+'</h3>'+
+       '<small>'+esc(r.origins.join(', '))+' · '+r.participantCount+' participante(s)</small></div>'+
+       '<span class="badge">'+(r.definitive?'Definitivo':r.blocked?'Bloqueado':snapshot.fullLock?'Bloqueio total':'Aberto')+'</span></div>'+
+       (r.aliases.length?'<small>Equivalências reconhecidas: '+esc(r.aliases.join(', '))+'</small>':'')+
+       (r.requiresReview?'<p class="muted">Denominação aguardando conferência administrativa</p>':'')+
+       '<div class="spread"><button type="button" data-lock-item="'+i+'" data-lock-action="'+(r.temporary?'unlock':'lock')+'" '+
+       (r.definitive||(!r.temporary&&r.blocked)?'disabled':'')+'>'+
+       (r.temporary?'Desbloquear':'Bloquear')+'</button>'+
+       (r.definitive?'<small>Bloqueio definitivo não removível</small>':'')+'</div></div>').join('')+'</div>'+
+      '<p id="lockCenterMessage" role="status"></p>';
+     const apply=()=>{
+      const search=norm(by('lockCenterSearch').value),filter=by('lockCenterFilter').value;
+      let visible=0;
+      for(const el of section.querySelectorAll('[data-lock-row]')){
+       const r=records[Number(el.dataset.lockRow)];
+       const matches=norm(r.name).includes(search)||r.aliases.some(alias=>alias.includes(search));
+       const selected=filter==='all'||(filter==='open'&&!r.blocked)||
+        (filter==='blocked'&&r.blocked)||(filter==='definitive'&&r.definitive)||
+        (filter==='temporary'&&r.temporary)||(filter==='review'&&r.requiresReview);
+       el.hidden=!(matches&&selected);el.style.display=el.hidden?'none':'';
+       if(!el.hidden)visible++;
+      }
+      by('lockCenterCount').textContent=visible+' de '+records.length+' pastas';
+     };
+     by('lockCenterSearch').oninput=apply;
+     by('lockCenterFilter').onchange=apply;
+     apply();
+     section.onclick=async ev=>{
+      const button=ev.target.closest('[data-lock-action]');if(!button||button.disabled)return;
+      const action=button.dataset.lockAction;
+      const item=button.hasAttribute('data-lock-item')?records[Number(button.dataset.lockItem)]:null;
+      const label=action==='lock'?'bloquear':action==='unlock'?'desbloquear':
+       action==='lock_all'?'bloquear toda a competição':action==='unlock_all'?'desativar o bloqueio total':
+       action==='lock_structure'?'bloquear a estrutura':'desbloquear a estrutura';
+      if(!confirm('Confirmar '+label+(item?' — '+item.name:'')+'?'))return;
+      button.disabled=true;
+      try{
+       const current=await api('/api/lock-center');
+       await send('/api/lock-center',{revision:current.revision,action,confirm:true,...(item?{name:item.name}:{})});
+       await renderLockCenter();
+      }catch(error){statusLine('lockCenterMessage','Operação não concluída: '+error.message)}
+      finally{if(button.isConnected)button.disabled=false}
+     };
+    }catch(error){
+     section.innerHTML='<h1>Central de bloqueios</h1><p role="status">Não foi possível consultar a central: '+esc(error.message)+'</p>';
+    }
+   }
+   await renderLockCenter();
   }
   if(by('resultados')){
    let editingIndex=null;
