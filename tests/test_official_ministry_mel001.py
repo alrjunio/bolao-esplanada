@@ -38,7 +38,7 @@ class OfficialMinistryTests(unittest.TestCase):
         m.DB=self.old_db
         self.temp.cleanup()
 
-    def register_bet(self,nick,rows):
+    def register_bet(self,nick,rows,legacy=False):
         client=TestClient(m.app)
         response=client.post('/api/register',json={
             'nick':nick,'password':'local-player-password',
@@ -46,9 +46,16 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         info=client.get('/api/own').json()
         bet={'nick':nick,'rows':rows,'total':2,'extras':{}}
-        saved=client.put('/api/own',json={'revision':info['revision'],
-                                         'state':{'draft':bet,'bet':bet}})
-        self.assertEqual(saved.status_code,200,saved.text)
+        if legacy:
+            # Simulate an existing pre-P0 bet in the isolated test database.
+            # The production API must NOT accept new unknown names without review.
+            with m.connect() as db:
+                db.execute('UPDATE users SET draft=?,bet=? WHERE nick=?',
+                           (m.json.dumps(bet),m.json.dumps(bet),nick))
+        else:
+            saved=client.put('/api/own',json={'revision':info['revision'],
+                                             'state':{'draft':bet,'bet':bet}})
+            self.assertEqual(saved.status_code,200,saved.text)
         client.close()
 
     def row(self,name,action='Criar',origin='Justiça',person='Geraldo Alckmin'):
@@ -81,7 +88,7 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(rows[0]['origin'],'Justiça')
 
     def test_ministry_review_requires_explicit_approval_and_preserves_original_bet(self):
-        self.register_bet('PlayerOne',[self.row('Secretaria Estadual de Seguranca Publica')])
+        self.register_bet('PlayerOne',[self.row('Secretaria Estadual de Seguranca Publica')],legacy=True)
         self.save_official('Secretaria de Segurança Pública')
         self.publish_official()
         proposed=self.admin.get('/api/ministry-review')
@@ -132,7 +139,7 @@ class OfficialMinistryTests(unittest.TestCase):
         self.register_bet('PlayerTwo',[
             self.row('Segurança Pública'),
             self.row('Secretaria de Seguranca Publica'),
-            self.row('Justiça e Segurança')])
+            self.row('Justiça e Segurança')],legacy=True)
         self.save_official('Segurança Pública')
         self.publish_official()
         before=self.admin.get('/api/state').json()
@@ -154,7 +161,7 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(len(bet['rows']),3)
 
     def test_preview_is_read_only_and_does_not_publish_or_lock(self):
-        self.register_bet('PreviewParticipant',[self.row('Segurança Pública')])
+        self.register_bet('PreviewParticipant',[self.row('Segurança Pública')],legacy=True)
         self.save_official('Segurança Pública')
         before=self.admin.get('/api/state').json()
         report=self.admin.get('/api/official-preview?index=0')
