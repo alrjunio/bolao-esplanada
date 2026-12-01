@@ -444,8 +444,10 @@ async function adminRefresh(){
      // is no longer active. Historical timestamps are never fabricated.
      for(const event of history){
       const key=keyOf(event.official,event.name);
-      if(!combined.has(key)){
+      if(!decided.some(item=>keyOf(item.official,item.name)===key)){
        const state=event.action==='approve'?'approved':event.action==='revoke'?'revoked':'rejected';
+       // The most recent event is the current decision when the original
+       // participant is no longer active; do not freeze at the first event.
        combined.set(key,{official:event.official,name:event.name,status:state,
                          count:0,similarity:null,decidedAt:event.at});
       }
