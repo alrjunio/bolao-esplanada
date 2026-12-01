@@ -317,6 +317,45 @@ class OfficialMinistryTests(unittest.TestCase):
             self.assertEqual(player.get('/api/own').json()['state']['bet']['rows'],[original])
         finally:player.close()
 
+    def test_pending_legacy_guess_has_no_competitive_effect(self):
+        self.register_bet('LegacyUnreviewed',[self.row('Ministério Pendente')],legacy=True)
+        player=TestClient(m.app)
+        try:
+            login=player.post('/api/login',json={
+                'nick':'LegacyUnreviewed','password':'local-player-password'})
+            self.assertEqual(login.status_code,200,login.text)
+            response=player.post('/api/ministry-proposals',json={'name':'Ministério Pendente'})
+            self.assertEqual(response.status_code,200,response.text)
+            state=self.admin.get('/api/state').json()['state']
+            projected={**state,'final':True,'total':2}
+            raw={'rows':[self.row('Ministério Pendente')],'total':2,'extras':{}}
+            pending=m.canonical_bet_for_scoring(raw,projected)
+            self.assertEqual(pending['rows'],[])
+            self.assertEqual(score(pending,projected),
+                             score({'rows':[],'total':2,'extras':{}},projected))
+            with m.connect() as db:
+                stored=db.execute(
+                    "SELECT bet FROM users WHERE nick='LegacyUnreviewed'").fetchone()[0]
+            self.assertEqual(m.json.loads(stored)['rows'][0]['n'],'Ministério Pendente')
+        finally:player.close()
+
+    def test_admin_state_put_cannot_erase_proposal_or_approved_distinct_names(self):
+        player=self.make_player('StateProtect')
+        try:
+            self.approve_new_distinct_name(player,'Pasta Distinta')
+            self.assertEqual(player.post('/api/ministry-proposals',
+                                         json={'name':'Pasta Ainda Pendente'}).status_code,200)
+            before=self.admin.get('/api/state').json()
+            mutated={**before['state'],'ministryApprovedDistinct':[],
+                     'ministryProposals':[]}
+            saved=self.admin.put('/api/state',json={
+                'revision':before['revision'],'state':mutated})
+            self.assertEqual(saved.status_code,200,saved.text)
+            after=self.admin.get('/api/state').json()['state']
+            self.assertIn(m.norm('Pasta Distinta'),after['ministryApprovedDistinct'])
+            self.assertTrue(any(p['status']=='pending' for p in after['ministryProposals']))
+        finally:player.close()
+
     def test_structural_actions_keep_original_data_and_validated_revisions(self):
         for action in ('Criar','Extinguir','Fundir','Dividir','Renomear'):
             with self.subTest(action=action):
