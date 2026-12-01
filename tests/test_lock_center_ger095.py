@@ -174,6 +174,43 @@ class ConsolidatedLockCenter(unittest.TestCase):
             "approve":True})
         self.assertEqual(allowed.status_code,200,allowed.text)
 
+    def test_participant_sees_blocked_ministry_without_creating_a_bet(self):
+        before=self.player.get("/api/own").json()
+        self.assertIsNone(before["state"]["bet"])
+        self.assertEqual(self.change("lock","Saúde").status_code,200)
+        displayed=self.player.get("/api/own").json()
+        self.assertEqual(displayed["revision"],before["revision"])
+        names={r["key"]:r["name"] for r in displayed["state"]["blockedMinistries"]}
+        self.assertEqual(names["saude"],"Saúde")
+        self.assertIn("saude",displayed["state"]["lockedPastas"])
+        self.assertIsNone(displayed["state"]["bet"])
+        self.assertIsNone(displayed["state"]["draft"])
+        refused=self.save([self.row("Saúde")])
+        self.assertEqual(refused.status_code,409,refused.text)
+        after=self.player.get("/api/own").json()
+        self.assertIsNone(after["state"]["bet"])
+
+    def test_proposals_have_pending_and_review_history_without_reopening(self):
+        proposed=self.player.post("/api/ministry-proposals",json={
+            "name":"Ministério da Segurança Pública"})
+        self.assertEqual(proposed.status_code,200,proposed.text)
+        first=self.admin.get("/api/ministry-proposals")
+        self.assertEqual(first.status_code,200,first.text)
+        self.assertEqual(len([r for r in first.json() if r["status"]=="pending"]),1)
+        rev=self.admin.get("/api/state").json()["revision"]
+        rejected=self.admin.post("/api/ministry-proposal-review",json={
+            "revision":rev,"name":"Ministério da Segurança Pública","decision":"reject"})
+        self.assertEqual(rejected.status_code,200,rejected.text)
+        final=self.admin.get("/api/ministry-proposals")
+        self.assertEqual(final.status_code,200,final.text)
+        self.assertEqual(len([r for r in final.json() if r["status"]=="pending"]),0)
+        self.assertEqual(len([r for r in final.json() if r["status"]=="rejected"]),1)
+        again=self.player.post("/api/ministry-proposals",json={
+            "name":"Ministério da Segurança Pública"})
+        self.assertEqual(again.status_code,200,again.text)
+        self.assertEqual(again.json()["status"],"rejected")
+        self.assertEqual(self.save([self.row("Ministério da Segurança Pública")]).status_code,409)
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
