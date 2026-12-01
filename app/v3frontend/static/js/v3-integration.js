@@ -200,10 +200,10 @@ function renderPredictions(){
  '<div class="card"><div class="spread"><h3>Progresso dos palpites</h3><span id="progressText">'+completed+' de '+source.rows.length+'</span></div><div class="bar"><i id="progressBar" style="width:'+progress+'%"></i></div><small id="realSaveIndicator" role="status" aria-live="polite">Rascunho carregado do servidor.</small></div>'+ 
  '<div class="card form"><label>Buscar ministério<input type="search" id="realSearchMinistry" placeholder="Digite o nome do ministério"></label><label>Filtrar palpites<select id="realFilterMinistry"><option value="all">Todos</option><option value="incomplete">Incompletos</option><option value="complete">Completos</option><option value="locked">Bloqueados</option></select></label><small id="realFilterCount" aria-live="polite"></small></div>'+
  '<datalist id="realKnownNames">'+knownNames.map(x=>'<option value="'+esc(x)+'"></option>').join('')+'</datalist>'+ 
- '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('')+'</div>'+
+ '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked,s.structureLocked)).join('')+'</div>'+
  '<div class="card"><details><summary>Estrutura ministerial e palpites complementares</summary><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
  '<div class="grid two">'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]??'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></details>'+
- '<div class="spread"><button id="realAdd" type="button" '+(s.locked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div>'+
+ '<div class="spread"><button id="realAdd" type="button" '+(s.locked||s.structureLocked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div>'+
  '<details><summary>Solicitar conferência de ministério novo</summary><label>Denominação proposta<input id="realProposalName" maxlength="300" placeholder="Nome da nova pasta"></label>'+
  '<button id="realSubmitProposal" type="button">Enviar para conferência administrativa</button><p id="realProposalStatus" role="status"></p></details>'+
  '<p id="realStatus" role="status"></p></div>';
@@ -310,20 +310,21 @@ function renderPredictions(){
  };
  by('realSave').onclick=()=>persist(false);
  by('realBet').onclick=()=>persist(true);
- by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked)).join('');refreshProgress();markDirty()};
+ by('realAdd').onclick=()=>{const items=rowInputs();items.push(cleanRow({n:'',a:'Criar'}));source.rows=items; n.querySelector('#realRows').innerHTML=items.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked,s.structureLocked)).join('');refreshProgress();markDirty()};
 }
-function cardRow(r,i,locked){
+function cardRow(r,i,locked,structureLocked=false){
  const disable=locked?'disabled':'';
+ const structureDisable=locked||structureLocked?'disabled':'';
  const row=(label,body)=>'<label>'+label+body+'</label>';
  const inp=(key,value)=>'<input data-field="'+key+'" value="'+esc(value)+'" '+disable+'>';
  return '<div class="card form" data-row="'+i+'"><div class="spread"><h3>'+esc(r.n||'Novo ministério')+'</h3><span class="badge" data-completeness>'+(locked?'Bloqueado':r.person&&r.party&&r.status?'Completo':'Incompleto')+'</span></div>'+
- '<input data-field="n" aria-label="Ministério" value="'+esc(r.n)+'" '+disable+'>'+
+ '<input data-field="n" aria-label="Ministério" value="'+esc(r.n)+'" '+structureDisable+'>'+
  row('Nome do titular','<input data-field="person" list="realKnownNames" autocomplete="off" value="'+esc(r.person)+'" '+disable+'>')+
  row('Partido',select(['',...party],r.party,'data-field="party" '+disable))+
  row('Situação',select(['','Permanece','Novo titular'],r.status,'data-field="status" '+disable))+
  '<details><summary>Alterações na estrutura ministerial</summary>'+
- row('Ação',select(['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'],r.a,'data-field="a" '+disable))+
- row('Pasta de origem / relacionada',inp('origin',r.origin))+'</details></div>';
+ row('Ação',select(['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'],r.a,'data-field="a" '+structureDisable))+
+ row('Pasta de origem / relacionada','<input data-field="origin" value="'+esc(r.origin)+'" '+structureDisable+'>')+'</details></div>';
 }
 async function adminRefresh(){
  try{
