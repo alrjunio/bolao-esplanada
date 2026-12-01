@@ -343,6 +343,69 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertEqual(self.save([self.row("Educação",person="Alteração permitida"),self.row("Saúde")]).status_code,409)
         self.assertEqual(self.change("unlock","Justiça").status_code,409)
 
+    def test_ger104_reference_creation_selection_and_persistence(self):
+        original=self.admin.get("/api/state").json()["state"]
+        self.assertEqual(self.save([self.row("Justiça")]).status_code,200)
+        own=self.player.get("/api/own").json()
+        def propose(name):
+            response=self.player.post("/api/ministry-proposals",json={"name":name})
+            self.assertEqual(response.status_code,200,response.text)
+        def create(name,principal):
+            return self.admin.post("/api/ministry-proposal-review",json={
+                "revision":self.center()["revision"],"name":name,
+                "decision":"create-reference","referenceName":principal})
+        def catalog():
+            response=self.admin.get("/api/ministry-reference-catalog")
+            self.assertEqual(response.status_code,200,response.text)
+            return response.json()
+        propose("Secretaria Digital")
+        propose("Departamento Digital")
+        propose("Outra Secretaria")
+        self.assertEqual(create("Secretaria Digital","Ministério Digital").status_code,200)
+        ref=next(r for r in catalog() if r["name"]=="Ministério Digital")
+        self.assertEqual(create("Outra Secretaria","  MINISTERIO   DIGITAL ").status_code,409)
+        proposals=self.admin.get("/api/ministry-proposals").json()
+        pending=next(r for r in proposals if r["name"]=="Departamento Digital")
+        self.assertIn(ref["id"],[x["referenceId"] for x in pending["suggestions"]])
+        def link(reference_id,revision=None):
+            return self.admin.post("/api/ministry-review",json={
+                "revision":self.center()["revision"] if revision is None else revision,
+                "referenceId":reference_id,"name":"Departamento Digital","approve":True})
+        self.assertEqual(link("ref-invalid").status_code,422)
+        self.assertEqual(link(ref["id"],pending["revision"]-1).status_code,409)
+        self.assertEqual(self.change("lock_structure").status_code,200)
+        denied=link(ref["id"])
+        self.assertEqual(denied.status_code,409)
+        self.assertIn("Estrutura ministerial bloqueada",denied.text)
+        self.assertEqual(self.change("unlock_structure").status_code,200)
+        self.assertEqual(link(ref["id"]).status_code,200)
+        self.assertEqual(link(ref["id"]).status_code,409)
+        from fastapi.testclient import TestClient
+        with TestClient(m.app) as other:
+            self.assertEqual(other.post("/api/login",json={"nick":"test-admin","password":"test-password-123"}).status_code,200)
+            restored=next(r for r in other.get("/api/ministry-reference-catalog").json() if r["id"]==ref["id"])
+            self.assertEqual(set(restored["aliases"]),{m.norm("Secretaria Digital"),m.norm("Departamento Digital")})
+        state=self.admin.get("/api/state").json()["state"]
+        for key in ("reference","official","published","total"):
+            self.assertEqual(state.get(key),original.get(key))
+        self.assertEqual(self.player.get("/api/own").json(),own)
+        self.assertTrue(any(e["action"]=="ministry_reference_create" for e in self.admin.get("/api/history").json()))
+
+    def test_ger104_creation_blocked_by_total_and_individual_locks(self):
+        name="Nova Secretaria"
+        self.assertEqual(self.player.post("/api/ministry-proposals",json={"name":name}).status_code,200)
+        def create():
+            return self.admin.post("/api/ministry-proposal-review",json={
+                "revision":self.center()["revision"],"name":name,
+                "decision":"create-reference","referenceName":"Nova Referência"})
+        self.assertEqual(self.change("lock_all").status_code,200)
+        self.assertEqual(create().status_code,409)
+        self.assertEqual(self.change("unlock_all").status_code,200)
+        self.assertEqual(self.change("lock",name).status_code,200)
+        self.assertEqual(create().status_code,409)
+        self.assertEqual(self.change("unlock",name).status_code,200)
+        self.assertEqual(create().status_code,200)
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
