@@ -223,16 +223,8 @@ def _validate_ministry_bet_transition(g, new, old):
                         if norm(row.get('n')) not in known)
     if any(count>old_unknown.get(signature,0) for signature,count in new_unknown.items()):
         raise HTTPException(409,'Nova denominação ministerial exige conferência administrativa prévia')
-    for row in new_rows:
-        name=norm(row.get('n'))
-        if not name:
-            continue  # Kept for non-strict drafts already handled by validate_bet.
-        if name in known:
-            continue
-        # Old, unresolved guesses can only survive unchanged; the Counter
-        # above disallows duplication, creation or content edits.
-    # If the proposed name is an already known alias of a locked ministry,
-    # the protected-row multiset check above blocks its creation as well.
+    # Legacy unresolved guesses survive only unchanged. Approved aliases
+    # of locked ministries are covered by the protected-row multiset above.
 
 
 @app.put('/api/own')
@@ -377,8 +369,10 @@ def propose_ministry(body:dict,uid=Depends(session)):
         if key in _ministry_known_names(g):
             raise HTTPException(409,'Denominação já reconhecida; confira se a pasta está bloqueada')
         proposals=list(g.get('ministryProposals',[]))
-        if any(norm(r.get('name'))==key for r in proposals):
-            return {'status':'pending','message':'Denominação já encaminhada para conferência'}
+        previous=next((r for r in proposals if norm(r.get('name'))==key),None)
+        if previous:
+            return {'status':previous.get('status','pending'),
+                    'message':'Denominação já registrada para conferência administrativa'}
         if len(proposals)>=200:
             raise HTTPException(422,'Limite de solicitações de conferência atingido')
         proposals.append({'name':name.strip(),'status':'pending'})
@@ -500,6 +494,10 @@ def review_ministry(body:dict):
         if alias not in existing and not (proposal and proposal.get('status')=='pending'):
             raise HTTPException(422,'Denominação não encontrada em palpites ou solicitações pendentes')
         if alias!=official:
+            if approve and alias in {norm(x) for x in g.get('ministryApprovedDistinct',[])}:
+                raise HTTPException(409,'Pasta já aprovada como distinta; decisões conflitantes não permitidas')
+            if approve and alias in {norm(x) for x in g.get('reference',[])}:
+                raise HTTPException(409,'Denominação pertence à estrutura ministerial de referência')
             # One participant denomination cannot count toward two distinct ministries.
             collision=[r.get('n') for r in g.get('official',[])+g.get('published',[])
                        if norm(r.get('n'))!=official and (norm(r.get('n'))==alias
@@ -522,7 +520,7 @@ def review_ministry(body:dict):
         # immutable for participants. Revocation never reopens published locks.
         if approve and published:
             g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
-        if proposal and proposal.get('status')=='pending':
+        if proposal:
             proposal['status']='approved-alias' if approve else 'rejected'
         audit(c,'ministry_review',{'official':official,'alias':alias,'approve':approve})
         c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
