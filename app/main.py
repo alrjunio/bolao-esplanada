@@ -141,6 +141,13 @@ def write(update:Update):
         c.execute('BEGIN IMMEDIATE'); rev,old=game(c)
         if rev!=update.revision: raise HTTPException(409,'Recarregue a página')
         state=update.state
+        if old and old.get('temporaryStructureLock'):
+            def structure(rows):
+                return sorted((norm(r.get('n')),r.get('a'),norm(r.get('origin')))
+                              for r in rows if isinstance(r,dict))
+            if (old.get('reference',[])!=state.get('reference',[]) or
+                    structure(old.get('official',[]))!=structure(state.get('official',[]))):
+                raise HTTPException(409,'Estrutura ministerial bloqueada: alterações administrativas indisponíveis')
         # HOM-DEF-002: only an explicit valid admin write initializes the competition.
         if old is None:
             reference=state.get('reference')
