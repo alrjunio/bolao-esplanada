@@ -121,6 +121,27 @@ class LockCenterTests(unittest.TestCase):
         self.assertEqual(self.action('unlock_structure').status_code,200)
         self.assertEqual(self.save([{**original,'a':'Renomear'}]).status_code,200)
 
+    def test_structure_lock_rejects_admin_edits_and_keeps_ordinary_controls(self):
+        self.assertEqual(self.action('lock_structure').status_code,200)
+        before=self.admin.get('/api/state').json()
+        changed_reference=self.admin.put('/api/state',json={
+            'revision':before['revision'],
+            'state':{**before['state'],'reference':['Justiça','Saúde','Nova pasta']}})
+        self.assertEqual(changed_reference.status_code,409,changed_reference.text)
+        candidate={**self.row('Nova pasta'),'source':'Fonte experimental',
+                   'structureConfirmed':True}
+        changed_official=self.admin.put('/api/state',json={
+            'revision':before['revision'],
+            'state':{**before['state'],'official':[candidate]}})
+        self.assertEqual(changed_official.status_code,409,changed_official.text)
+        nonstructural=self.admin.put('/api/state',json={
+            'revision':before['revision'],
+            'state':{**before['state'],'total':3}})
+        self.assertEqual(nonstructural.status_code,200,nonstructural.text)
+        self.assertEqual(self.admin.get('/api/state').json()['state']['reference'],
+                         ['Justiça','Saúde'])
+        self.assertEqual(self.action('unlock_structure').status_code,200)
+
     def test_published_and_legacy_locks_cannot_be_undone(self):
         state=self.admin.get('/api/state').json()
         candidate={**self.row('Justiça'),'source':'Fonte experimental',
