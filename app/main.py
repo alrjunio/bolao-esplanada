@@ -874,7 +874,14 @@ def collective_ministry_counts(c,g):
     for bucket in buckets.values():
         # Do not expose individual guesses in a single-participant aggregate.
         if bucket['participantCount']<2: continue
-        result.append({**bucket,'titulars':sorted(bucket['titulars'].values(),key=lambda x:(-x['count'],norm(x['name'])))})
+        # Suppress the whole breakdown if any cell or its complement is
+        # a singleton; totals must not reconstruct a suppressed cell.
+        cells=list(bucket['titulars'].values())
+        total=bucket['participantCount']
+        residual=total-sum(x['count'] for x in cells)
+        if residual==1 or any(x['count']==1 or total-x['count']==1 for x in cells):
+            continue
+        result.append({**bucket,'titulars':sorted(cells,key=lambda x:(-x['count'],norm(x['name'])))})
     return sorted(result,key=lambda x:norm(x['ministry']))
 
 
@@ -882,7 +889,12 @@ def collective_ministry_counts(c,g):
 def collective_quotations(uid=Depends(session)):
     with connect() as c:
         _,g=game(c)
-        return {'ministries':collective_ministry_counts(c,g or {})}
+        # During ongoing reconciliation, successive snapshots may reveal
+        # an individual's legacy guess by differencing. Release only after
+        # finalization, when administrative equivalences are immutable.
+        if not g or not g.get('final'):
+            return {'ministries':[]}
+        return {'ministries':collective_ministry_counts(c,g)}
 
 
 @app.get('/api/official-preview',dependencies=[Depends(admin)])
