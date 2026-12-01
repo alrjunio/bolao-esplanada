@@ -977,7 +977,8 @@ def individual_apuration(bet,g,identity=None):
         row['apurationRevisionId']='apur-'+_apuration_digest({
             'rowId':row['rowId'],'canonicalMinistryId':row['canonicalMinistryId'],
             'canonicalOrigin':row.get('canonicalOrigin'),'official':row['official'],
-            'criteria':row['criteria'],'status':row['status'],'points':row['points']})
+            'criteria':[{k:v for k,v in e.items() if k!='rowIndex'} for e in row['criteria']],
+            'status':row['status'],'points':row['points']})
     return {'rawPoints':result['pts'],'points':max(0,result['pts']),
             'floorAdjustment':max(0,-result['pts']),'rows':rows,'generalCriteria':general,
             'predictedTotal':bet.get('total'),'officialTotal':g.get('total') if g.get('final') else None,
@@ -1004,7 +1005,7 @@ def my_apuration(uid=Depends(session)):
         saved=None
         for ts,detail in c.execute("SELECT ts,detail FROM audit WHERE action='bet_update' ORDER BY id DESC"):
             event=json.loads(detail)
-            if event.get('account_uuid')==identity and event.get('bet')==bet and event.get('previous')!=bet:
+            if identity and event.get('account_uuid')==identity and event.get('bet')==bet and event.get('previous')!=bet:
                 saved=ts;break
         # Expose only existing, attributable equivalence history. Legacy audit
         # entries containing only a mutable row index cannot establish a past
