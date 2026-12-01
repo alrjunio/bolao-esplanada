@@ -718,13 +718,21 @@ def get_lock_center():
             value=json.loads(detail or '{}')
             logs.append({'at':ts,'action':action,'actor':value.get('actor','admin'),
                          'ministry':value.get('ministry','')})
+        full_lock=bool(g.get('locked') or g.get('final') or g.get('temporaryFullLock'))
+        individually_blocked=sum(row['blocked'] for row in rows)
+        definitive_count=sum(row['definitive'] for row in rows)
+        temporary_count=sum(row['temporary'] and not row['definitive'] for row in rows)
         return {'revision':revision,'ministries':rows,'operations':logs,
-                'fullLock':bool(g.get('locked') or g.get('final') or g.get('temporaryFullLock')),
+                'fullLock':full_lock,
                 'temporaryFullLock':bool(g.get('temporaryFullLock')),
                 'permanentFullLock':bool(g.get('locked') or g.get('final')),
                 'structureLock':bool(g.get('temporaryStructureLock')),
-                'blocked':sum(row['blocked'] for row in rows),
-                'open':sum(not row['blocked'] for row in rows)}
+                # Effective access includes full-lock mode, not just per-folder locks.
+                'blocked':len(rows) if full_lock else individually_blocked,
+                'open':0 if full_lock else len(rows)-individually_blocked,
+                'individualBlocked':individually_blocked,
+                'definitiveBlocked':definitive_count,
+                'temporaryBlocked':temporary_count}
 
 
 @app.post('/api/lock-center',dependencies=[Depends(admin)])
