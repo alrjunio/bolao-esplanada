@@ -617,7 +617,7 @@ def ministry_candidates(c, g):
     result=[]
     for o in official:
         target=norm(o.get('n'))
-        aliases={norm(x) for x in o.get('ministryAliases',[])}
+        aliases=_approved_ministry_aliases(o)
         rejected={norm(x) for x in o.get('ministryRejected',[])}
         events=[e for e in g.get('ministryReviewHistory',[]) if norm(e.get('official'))==target]
         # Recover decided pairs even without bets; do not invent decisions
@@ -755,8 +755,8 @@ def review_ministry(body:dict):
             r['ministryRejected']=sorted(rejected)
         # A newly approved variant of a published ministry becomes immediately
         # immutable for participants. Revocation never reopens published locks.
-        if approve and published:
-            g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
+        if approve and (published or official in definitive_before or alias in definitive_before):
+            g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias,official})
         # A catalog alias may have become definitively protected after the
         # reference was published or permanently locked. Never reopen it.
         if action=='revoke' and alias in definitive_before:
@@ -902,7 +902,7 @@ def _lock_center_rows(c,g):
         for key in keys: entries[key]['participantCount']+=1
     for o in g.get('official',[])+g.get('published',[])+_catalog_rows(g):
         key=norm(o.get('n'))
-        for alias in o.get('ministryAliases',[]):
+        for alias in sorted(_approved_ministry_aliases(o)):
             alias_key=norm(alias)
             if not alias_key: continue
             insert(alias,'alias')
