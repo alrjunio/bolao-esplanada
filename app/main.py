@@ -672,9 +672,11 @@ def _lock_center_rows(c,g):
     for o in g.get('official',[])+g.get('published',[]):
         key=norm(o.get('n'))
         for alias in o.get('ministryAliases',[]):
+            alias_key=norm(alias)
+            if not alias_key: continue
             insert(alias,'alias')
-            if key in entries: entries[key]['aliases'].add(norm(alias))
-            entries[norm(alias)]['aliases'].add(key)
+            if key in entries: entries[key]['aliases'].add(alias_key)
+            entries[alias_key]['aliases'].add(key)
     frozen=_ministry_locked_names(g)
     definitive={norm(x) for x in g.get('lockedPastas',[]) if norm(x)}
     for o in g.get('published',[]):
