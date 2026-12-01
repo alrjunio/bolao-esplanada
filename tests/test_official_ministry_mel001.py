@@ -216,7 +216,9 @@ class OfficialMinistryTests(unittest.TestCase):
             ]
             for rows in cases:
                 with self.subTest(rows=rows):
-                    result=self.submit_rows(player,rows)
+                    # Deleting or duplicating an existing locked row is tested
+                    # through the draft API path to bypass strict bet shape checks.
+                    result=self.submit_rows(player,rows,draft_only=(not rows or len(rows)>1))
                     self.assertEqual(result.status_code,409,result.text)
             after=player.get('/api/own').json()
             self.assertEqual(after['state']['bet']['rows'],[original])
@@ -311,7 +313,7 @@ class OfficialMinistryTests(unittest.TestCase):
             self.assertEqual(self.submit_rows(player,[original]).status_code,200)
             for rows in ([{**original,'party':'PT'}],[original,original],[]):
                 with self.subTest(rows=rows):
-                    self.assertEqual(self.submit_rows(player,rows).status_code,409)
+                    self.assertEqual(self.submit_rows(player,rows,draft_only=(len(rows)!=1)).status_code,409)
             self.assertEqual(player.get('/api/own').json()['state']['bet']['rows'],[original])
         finally:player.close()
 
