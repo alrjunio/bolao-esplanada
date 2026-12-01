@@ -191,6 +191,8 @@ function renderPredictions(){
   return;
  }
  const source=currentBets(),frozen=new Set((s.lockedPastas||[]).map(norm));
+ const existingNames=new Set(source.rows.map(r=>norm(r.n)));
+ const missingLocked=(s.blockedMinistries||[]).filter(x=>!existingNames.has(norm(x.key||x.name)));
  const n=by('palpites');const actions=['Manter','Criar','Extinguir','Fundir','Dividir','Renomear'];
  if(predictionAutosaveTimer!==null){clearTimeout(predictionAutosaveTimer);predictionAutosaveTimer=null;}
  const knownNames=[...new Set([...(s.draft?.rows||[]),...(s.bet?.rows||[])].map(r=>String(r.person||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
@@ -201,6 +203,10 @@ function renderPredictions(){
  '<div class="card form"><label>Buscar ministério<input type="search" id="realSearchMinistry" placeholder="Digite o nome do ministério"></label><label>Filtrar palpites<select id="realFilterMinistry"><option value="all">Todos</option><option value="incomplete">Incompletos</option><option value="complete">Completos</option><option value="locked">Bloqueados</option></select></label><small id="realFilterCount" aria-live="polite"></small></div>'+
  '<datalist id="realKnownNames">'+knownNames.map(x=>'<option value="'+esc(x)+'"></option>').join('')+'</datalist>'+ 
  '<div class="grid two mobile-full" id="realRows">'+source.rows.map((r,i)=>cardRow(r,i,frozen.has(norm(r.n))||s.locked,s.structureLocked)).join('')+'</div>'+
+ '<div id="realLockedNotices" class="stack">'+(missingLocked.length?'<h3>Outras pastas bloqueadas</h3>':'')+
+ missingLocked.map(x=>'<div class="card" data-locked-notice="'+esc(x.key)+'"><div class="spread"><strong>'+esc(x.name)+'</strong><span class="badge">Bloqueado</span></div>'+
+ '<p>Esta pasta está bloqueada. Não é possível registrar novos palpites.</p>'+
+ '<small>Informação de bloqueio, não constitui palpite registrado.</small></div>').join('')+'</div>'+
  '<div class="card"><details><summary>Estrutura ministerial e palpites complementares</summary><label>Total previsto de ministérios<input id="realTotal" type="number" min="1" max="200" value="'+esc(source.total)+'" '+(s.extrasLocked?'disabled':'')+'></label>'+
  '<div class="grid two">'+['Mulheres','Ministros mantidos','Partidos representados','Sem filiação'].map((x,i)=>'<label>'+x+'<input class="realExtra" data-extra="'+i+'" type="number" min="0" value="'+esc(source.extras[i]??'')+'" '+(s.extrasLocked?'disabled':'')+'></label>').join('')+'</div></details>'+
  '<div class="spread"><button id="realAdd" type="button" '+(s.locked||s.structureLocked?'disabled':'')+'>Adicionar ministério</button><button id="realBet" type="button" '+(s.locked?'disabled':'')+'>Registrar palpite</button></div>'+
@@ -216,7 +222,11 @@ function renderPredictions(){
   by('progressBar').style.width=(all.length?100*done/all.length:0)+'%';
   for(const card of all){
    const badge=card.querySelector('[data-completeness]');
-   if(badge)badge.textContent=card.querySelector('[data-field="person"]')?.disabled?'Bloqueado':complete(card)?'Completo':'Incompleto';
+   const name=norm(card.querySelector('[data-field="n"]')?.value);
+   const proposal=(s.ministryProposalStatuses||{})[name];
+   if(badge)badge.textContent=card.querySelector('[data-field="person"]')?.disabled?'Bloqueado':
+    proposal==='pending'?'Pendente':proposal==='rejected'?'Rejeitado':
+    proposal==='approved-alias'?'Equivalente':complete(card)?'Completo':'Incompleto';
   }
   applyMinistryFilter();
  };
@@ -231,7 +241,13 @@ function renderPredictions(){
    card.style.display=card.hidden?'none':'';
    if(!card.hidden)shown++;
   }
-  by('realFilterCount').textContent=shown+' ministério(s) exibido(s)';
+  for(const notice of n.querySelectorAll('[data-locked-notice]')){
+   const matches=norm(notice.dataset.lockedNotice).includes(term);
+   notice.hidden=!(matches&&(filter==='all'||filter==='locked'));
+   notice.style.display=notice.hidden?'none':'';
+   if(!notice.hidden)shown++;
+  }
+  by('realFilterCount').textContent=shown+' ministério(s) e aviso(s) exibido(s)';
  };
  by('realSearchMinistry').addEventListener('input',applyMinistryFilter);
  by('realFilterMinistry').addEventListener('change',applyMinistryFilter);
@@ -291,8 +307,10 @@ function renderPredictions(){
    statusLine('realSaveIndicator',dirtyVersion===savedVersion?'Rascunho salvo no servidor.':'Há alterações posteriores ainda não salvas.');
    statusLine('realStatus',register?'Palpite registrado com sucesso.':'Rascunho salvo com sucesso.');
   }catch(e){
-   statusLine('realStatus',e.message);
-   statusLine('realSaveIndicator','Alterações não salvas: '+e.message);
+   const reason=String(e.message||'Falha desconhecida');
+   const denied=/bloquead|não reconhecid|conferência|HTTP 409/i.test(reason);
+   statusLine('realStatus',(denied?'Palpite ou rascunho recusado pelo servidor. Nenhum registro novo foi confirmado. ':'Não foi possível salvar. ')+reason);
+   statusLine('realSaveIndicator','Não salvo no servidor: '+reason);
    // Do not replace the edited DOM or overwrite the draft silently on a conflict.
   }finally{
    predictionsBusy=false;
@@ -305,7 +323,11 @@ function renderPredictions(){
  }
  by('realSubmitProposal').onclick=async()=>{
   const name=by('realProposalName').value.trim();if(!name){statusLine('realProposalStatus','Informe a denominação.');return}
-  try{const result=await send('/api/ministry-proposals',{name});statusLine('realProposalStatus',result.message)}
+  if(frozen.has(norm(name))){statusLine('realProposalStatus','Esta denominação está bloqueada. Não é possível cadastrar palpite para esta pasta.');return}
+  try{const result=await send('/api/ministry-proposals',{name});
+   statusLine('realProposalStatus',result.message+' Estado: '+(result.status==='pending'?'Pendente de conferência':
+    result.status==='rejected'?'Rejeitado':result.status==='approved-alias'?'Equivalente':
+    result.status==='approved-distinct'?'Liberado':result.status)+'. Nenhum palpite foi criado.');}
   catch(e){statusLine('realProposalStatus',e.message)}
  };
  by('realSave').onclick=()=>persist(false);
@@ -438,20 +460,25 @@ async function adminRefresh(){
    const loadMinistryProposals=async()=>{
     try{
      const list=await api('/api/ministry-proposals');
-     by('realMinistryProposals').innerHTML=list.map((item,i)=>
+     const pending=list.filter(item=>item.status==='pending');
+     const history=list.filter(item=>item.status!=='pending');
+     by('realMinistryProposals').innerHTML='<h3>Pendentes de conferência ('+pending.length+')</h3>'+pending.map((item,i)=>
       '<div class="card"><b>'+esc(item.name)+'</b><p>'+esc(item.status)+'</p>'+
       (item.status==='pending'?'<div class="spread"><button type="button" data-proposal-distinct="'+i+'">Confirmar pasta distinta</button>'+
        '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div>'+
        '<label>Possível equivalência (somente sugestão)<select data-proposal-target="'+i+'"><option value="">Escolha a pasta oficial</option>'+
        (item.suggestions||[]).map(x=>'<option value="'+esc(x.official)+'">'+esc(x.official)+' · similaridade '+x.similarity+'%</option>').join('')+
-       '</select></label><button type="button" data-proposal-alias="'+i+'">Confirmar equivalência selecionada</button>':'')+'</div>').join('')||
-      '<p class="muted">Nenhuma solicitação cadastrada.</p>';
+       '</select></label><button type="button" data-proposal-alias="'+i+'">Confirmar equivalência selecionada</button>':'')+'</div>').join('')+
+      (pending.length?'':'<p class="muted">Nenhuma solicitação pendente.</p>')+
+      '<details><summary>Histórico de conferências ('+history.length+')</summary>'+history.map(item=>
+       '<div class="row"><strong>'+esc(item.name)+'</strong> — '+esc(item.status==='approved-distinct'?'Liberado como distinto':
+        item.status==='approved-alias'?'Equivalente':item.status==='rejected'?'Rejeitado':item.status)+'</div>').join('')+'</details>';
      by('realMinistryProposals').onclick=async event=>{
       const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject],[data-proposal-alias]');
       if(!button)return;
       const approve=button.hasAttribute('data-proposal-distinct');
       const alias=button.hasAttribute('data-proposal-alias');
-      const index=Number(approve?button.dataset.proposalDistinct:alias?button.dataset.proposalAlias:button.dataset.proposalReject),item=list[index];
+      const index=Number(approve?button.dataset.proposalDistinct:alias?button.dataset.proposalAlias:button.dataset.proposalReject),item=pending[index];
       if(!item)return;
       const target=alias?by('realMinistryProposals').querySelector('[data-proposal-target="'+index+'"]')?.value:'';
       if(alias&&!target){statusLine('realMinistryProposalsMessage','Selecione a pasta oficial para confirmar a equivalência.');return}
