@@ -178,7 +178,35 @@ def own(uid=Depends(session)):
     if uid==0: raise HTTPException(403,'Use administração')
     with connect() as c:
         _,g=game(c); g=g or {}; nick,rev,draft,bet=c.execute('SELECT nick,revision,draft,bet FROM users WHERE id=?',(uid,)).fetchone()
-        return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'), 'locked':bool(g.get('locked') or g.get('temporaryFullLock')),'lockedPastas':sorted(_ministry_locked_names(g)),'structureLocked':bool(g.get('temporaryStructureLock')),'extrasLocked':g.get('extrasLocked',False),'draft':json.loads(draft) if draft else None,'bet':json.loads(bet) if bet else None,'initialized':bool(g.get('reference'))}}
+        locked_names=_ministry_locked_names(g)
+        official_names={norm(x.get('n')):x.get('n') for x in g.get('official',[])+g.get('published',[]) if norm(x.get('n'))}
+        # Read-only notices: include every blocked ministry, even when the user
+        # never registered a guess for that ministry. Do not write synthetic bets.
+        display_names={norm(x):x for x in g.get('reference',[]) if isinstance(x,str) and norm(x)}
+        display_names.update(official_names)
+        for row in g.get('published',[])+g.get('official',[]):
+            for name in row.get('ministryAliases',[]):
+                if norm(name): display_names.setdefault(norm(name),name)
+        for key in locked_names: display_names.setdefault(key,key)
+        visible_blocked=[{'name':display_names.get(key,key),'key':key}
+                         for key in sorted(locked_names)]
+        own_names=set()
+        for raw in (draft,bet):
+            if raw:
+                own_names.update(norm(r.get('n')) for r in json.loads(raw).get('rows',[]) if norm(r.get('n')))
+        status_by_name={norm(p.get('name')):p.get('status','pending')
+                        for p in g.get('ministryProposals',[])
+                        if norm(p.get('name')) in own_names}
+        return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'),
+                 'locked':bool(g.get('locked') or g.get('temporaryFullLock')),
+                 'lockedPastas':sorted(locked_names),
+                 'blockedMinistries':visible_blocked,
+                 'ministryProposalStatuses':status_by_name,
+                 'structureLocked':bool(g.get('temporaryStructureLock')),
+                 'extrasLocked':g.get('extrasLocked',False),
+                 'draft':json.loads(draft) if draft else None,
+                 'bet':json.loads(bet) if bet else None,
+                 'initialized':bool(g.get('reference'))}}
 
 def _ministry_known_names(g):
     """Names that may be used in newly submitted guesses; never infer aliases."""
@@ -423,7 +451,8 @@ def pending_ministry_proposals():
                                  similarity=round(100*SequenceMatcher(None,name,norm(x.get('n'))).ratio()))
                             for x in candidates),key=lambda x:-x['similarity'])
             output.append({**item,'suggestions':matches[:5]})
-        return output
+        return {'pending':[item for item in output if item.get('status')=='pending'],
+                'history':[item for item in output if item.get('status')!='pending']}
 
 
 @app.post('/api/ministry-proposal-review',dependencies=[Depends(admin)])
