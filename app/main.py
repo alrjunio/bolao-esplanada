@@ -660,12 +660,14 @@ def _lock_center_rows(c,g):
     for n in g.get('lockedPastas',[])+g.get('temporaryLockedPastas',[]):
         insert(n,'locked')
     for p in g.get('ministryProposals',[]): insert(p.get('name'),'proposal')
-    for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
+    for draft,bet in c.execute("SELECT draft,bet FROM users WHERE status='active'"):
         keys=set()
-        for row in json.loads(raw).get('rows',[]):
-            name=row.get('n')
-            insert(name,'participant')
-            if norm(name): keys.add(norm(name))
+        for raw in (draft,bet):
+            if not raw: continue
+            for row in json.loads(raw).get('rows',[]):
+                name=row.get('n')
+                insert(name,'participant')
+                if norm(name): keys.add(norm(name))
         for key in keys: entries[key]['participantCount']+=1
     for o in g.get('official',[])+g.get('published',[]):
         key=norm(o.get('n'))
@@ -701,7 +703,13 @@ def get_lock_center():
         if not g:
             raise HTTPException(409,'Competição ainda não configurada')
         rows=_lock_center_rows(c,g)
-        return {'revision':revision,'ministries':rows,
+        logs=[]
+        for ts,action,detail in c.execute(
+            "SELECT ts,action,detail FROM audit WHERE action LIKE 'lock_center_%' ORDER BY id DESC LIMIT 30"):
+            value=json.loads(detail or '{}')
+            logs.append({'at':ts,'action':action,'actor':value.get('actor','admin'),
+                         'ministry':value.get('ministry','')})
+        return {'revision':revision,'ministries':rows,'operations':logs,
                 'fullLock':bool(g.get('locked') or g.get('final') or g.get('temporaryFullLock')),
                 'temporaryFullLock':bool(g.get('temporaryFullLock')),
                 'permanentFullLock':bool(g.get('locked') or g.get('final')),
