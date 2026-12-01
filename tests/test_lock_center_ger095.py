@@ -315,6 +315,34 @@ class ConsolidatedLockCenter(unittest.TestCase):
             self.assertEqual(self.admin.get("/api/ministry-review-history").json(),history)
         self.assertEqual([e["action"] for e in history],["reject","approve","revoke","approve"])
 
+
+    def test_inf040b_full_lock_persists_and_restores_only_allowed_changes(self):
+        current=self.admin.get("/api/state").json()
+        official={**self.row("Justiça"),"source":"Fonte sintética","structureConfirmed":True}
+        saved=self.admin.put("/api/state",json={"revision":current["revision"],
+            "state":{**current["state"],"reference":["Justiça","Saúde","Educação"],"official":[official]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(self.save([self.row("Educação")]).status_code,200)
+        published=self.admin.post("/api/publish",json={"revision":saved.json()["revision"],"index":0})
+        self.assertEqual(published.status_code,200,published.text)
+        self.assertEqual(self.change("lock","Saúde").status_code,200)
+        self.assertEqual(self.change("lock_structure").status_code,200)
+        before=self.center()
+        self.assertEqual(self.change("lock_all").status_code,200)
+        self.assertTrue(self.center()["temporaryFullLock"])
+        self.assertTrue(self.player.get("/api/own").json()["state"]["locked"])
+        old=self.player.get("/api/own").json()
+        self.assertEqual(self.save([self.row("Educação",person="Alteração")]).status_code,409)
+        self.assertEqual(self.player.get("/api/own").json(),old)
+        self.assertEqual(self.change("unlock_all").status_code,200)
+        after=self.center()
+        for key in ("individualBlocked","definitiveBlocked","temporaryBlocked","structureLock","open"):
+            self.assertEqual(after[key],before[key])
+        self.assertFalse(self.player.get("/api/own").json()["state"]["locked"])
+        self.assertEqual(self.save([self.row("Educação",person="Alteração permitida")]).status_code,200)
+        self.assertEqual(self.save([self.row("Educação",person="Alteração permitida"),self.row("Saúde")]).status_code,409)
+        self.assertEqual(self.change("unlock","Justiça").status_code,409)
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
