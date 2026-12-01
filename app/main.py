@@ -533,6 +533,7 @@ def ministry_candidates(c, g):
                     'rejected' if key in rejected else 'pending')
             result.append(dict(official=o.get('n',''),name=data['name'],
                                count=data['count'],similarity=round(100*ratio),
+                               explicitProposal=key in proposal_names,
                                approved=key in aliases,rejected=key in rejected,
                                status=status,decidedAt=last.get('at') if last else None,
                                published=bool(o.get('publishedKey') or o in g.get('published',[]))))
