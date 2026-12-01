@@ -68,6 +68,26 @@ class FrontendIntegration(unittest.TestCase):
         self.assertIn("Histórico de decisões",code)
         self.assertIn("Pendentes de conferência",code)
 
+
+    def test_inf040_equivalence_actions_follow_current_state(self):
+        code=self.client.get('/v3-assets/js/v3-integration.js').text
+        self.assertIn("item.status==='approved'?'<button",code)
+        self.assertIn("Revogar aprovação",code)
+        self.assertIn("Reavaliar e aprovar",code)
+        self.assertNotIn("Rejeitar / revogar</button>",code)
+        self.assertIn("if(!button||ministryDecisionBusy)return",code)
+        self.assertGreaterEqual(code.count("await refreshMinistrySections()"),2)
+        self.assertIn("await Promise.all([loadMinistryProposals(),loadCustom(),refreshLockCenter()])",code)
+
+    def test_inf040_similarity_filter_is_display_only_and_keeps_explicit_proposals(self):
+        code=self.client.get('/v3-assets/js/v3-integration.js').text
+        self.assertIn("let ministrySimilarityMinimum=60",code)
+        self.assertIn("r.explicitProposal||r.similarity>=ministrySimilarityMinimum",code)
+        self.assertIn(".sort((a,b)=>b.similarity-a.similarity)",code)
+        self.assertIn("ministrySuggestionCount",code)
+        self.assertIn("value<0||value>100",code)
+        self.assertIn("records.filter(r=>(r.status||'pending')!=='pending')",code)
+
     def test_legacy_homepage_untouched(self):
         r=self.client.get('/')
         self.assertEqual(r.status_code,200)
