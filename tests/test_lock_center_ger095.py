@@ -406,6 +406,53 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertEqual(self.change("unlock",name).status_code,200)
         self.assertEqual(create().status_code,200)
 
+    def test_dev041_legacy_security_groups_and_original_records(self):
+        names=["Segurança Pública","Ministério da Segurança Pública",
+               "Justiça e Segurança Pública","Ministério da Justiça e Segurança Pública"]
+        current=self.admin.get("/api/state").json()
+        row=lambda name: {**self.row(name,person="Geraldo Alckmin"),"party":"PSB"}
+        official={**row(names[0]),"source":"Fonte sintética","structureConfirmed":True}
+        saved=self.admin.put("/api/state",json={"revision":current["revision"],
+            "state":{**current["state"],"reference":names,"official":[official]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(self.save([row(names[1])]).status_code,200)
+        def original():
+            with m.connect() as c:
+                return (c.execute("SELECT revision,draft,bet FROM users WHERE nick='Participante'").fetchone(),
+                        c.execute("SELECT ts,detail FROM audit WHERE action='bet_update'").fetchall())
+        before=original()
+        def decide(target,alias,approve=True):
+            return self.admin.post("/api/ministry-review",json={
+                "revision":self.center()["revision"],"referenceId":m._reference_id(target),
+                "name":alias,"approve":approve})
+        records=self.admin.get("/api/ministry-review").json()
+        self.assertTrue(any(m.norm(r["name"])==m.norm(names[1]) and r["official"]==names[0] for r in records))
+        self.assertEqual(self.admin.post("/api/publish",json={"revision":self.center()["revision"],"index":0}).status_code,200)
+        self.assertEqual(self.admin.get("/api/ranking").json()["ranking"][0]["pts"],0)
+        for a in names[:2]:
+            for b in names[2:]:
+                self.assertEqual(decide(a,b).status_code,409)
+        response=decide(names[0],names[1])
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(self.admin.get("/api/ranking").json()["ranking"][0]["pts"],20)
+        self.assertEqual(original(),before)
+        self.assertEqual(decide(names[2],names[3]).status_code,200)
+        locks={r["key"]:r["blocked"] for r in self.center()["ministries"]}
+        self.assertTrue(locks[m.norm(names[0])])
+        self.assertTrue(locks[m.norm(names[1])])
+        self.assertFalse(locks[m.norm(names[2])])
+        self.assertFalse(locks[m.norm(names[3])])
+        state=self.admin.get("/api/state").json()["state"]
+        bet={"rows":[row(names[0]),row(names[1])],"total":2,"extras":{}}
+        projected=m.canonical_bet_for_scoring(bet,state)
+        self.assertEqual(len(projected["rows"]),1)
+        self.assertEqual(m.score(projected,state)["pts"],20)
+        created=m.canonical_bet_for_scoring({"rows":[{**row(names[1]),"a":"Criar"}]},state)
+        self.assertEqual(created["rows"][0]["a"],"Criar")
+        self.assertEqual(decide(names[0],names[1],False).status_code,200)
+        self.assertIn(m.norm(names[1]),self.admin.get("/api/state").json()["state"]["lockedPastas"])
+        self.assertEqual(original(),before)
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
