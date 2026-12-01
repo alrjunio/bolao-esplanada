@@ -433,25 +433,74 @@ async function adminRefresh(){
    }catch(err){statusLine('realReviewMessage',err.message)}};
    const loadMinistryReview=async()=>{
     try{
-     const records=await api('/api/ministry-review');
-     by('realMinistryReview').innerHTML=records.map((item,i)=>
-      '<div class="card"><div class="spread"><div><b>'+esc(item.name)+'</b><small> → '+esc(item.official)+' · '+item.count+' palpites · similaridade '+item.similarity+'%</small></div>'+
-      '<span>'+ (item.approved?'Equivalência aprovada':item.rejected?'Equivalência rejeitada':'Aguardando decisão')+'</span></div>'+
-      '<div class="spread"><button type="button" data-ministry-approve="'+i+'">Confirmar</button>'+
-      '<button type="button" data-ministry-reject="'+i+'">Rejeitar / revogar</button></div></div>').join('')||
-      '<p class="muted">Nenhuma denominação distinta encontrada nos palpites registrados.</p>';
+     const [records,history]=await Promise.all([
+      api('/api/ministry-review'),api('/api/ministry-review-history')]);
+     const pending=records.filter(r=>(r.status||'pending')==='pending');
+     const decided=records.filter(r=>(r.status||'pending')!=='pending');
+     const keyOf=(official,name)=>norm(official)+'|'+norm(name);
+     const combined=new Map();
+     for(const item of decided)combined.set(keyOf(item.official,item.name),item);
+     // Prior decisions must remain visible even if the corresponding user
+     // is no longer active. Historical timestamps are never fabricated.
+     for(const event of history){
+      const key=keyOf(event.official,event.name);
+      if(!combined.has(key)){
+       const state=event.action==='approve'?'approved':event.action==='revoke'?'revoked':'rejected';
+       combined.set(key,{official:event.official,name:event.name,status:state,
+                         count:0,similarity:null,decidedAt:event.at});
+      }
+     }
+     const archive=[...combined.values()];
+     const itemTitle=item=>'<b>'+esc(item.name)+'</b><small> → '+esc(item.official)+
+      (item.similarity===null?'':' · similaridade '+item.similarity+'%')+'</small>';
+     const statusLabel=status=>status==='approved'?'Aprovada':status==='revoked'?'Revogada':
+      status==='rejected'?'Rejeitada':'Pendente';
+     by('realMinistryReview').innerHTML=
+      '<h3>Pendentes de conferência ('+pending.length+')</h3>'+
+      (pending.map((item,i)=>'<div class="card"><div class="spread"><div>'+itemTitle(item)+
+       '</div><span class="badge">Pendente</span></div>'+
+       '<div class="spread"><button type="button" data-ministry-pending-approve="'+i+'">Confirmar equivalência</button>'+
+       '<button type="button" data-ministry-pending-reject="'+i+'">Rejeitar equivalência</button></div></div>').join('')||
+       '<p class="muted">Nenhuma equivalência pendente.</p>')+
+      '<h3>Histórico de decisões ('+archive.length+')</h3>'+
+      (archive.map((item,i)=>'<div class="card"><div class="spread"><div>'+itemTitle(item)+
+       '</div><span class="badge">'+statusLabel(item.status)+'</span></div>'+
+       (item.decidedAt?'<small>Última decisão: '+radarTimestamp(item.decidedAt)+'</small>':
+        '<small>Decisão anterior à implantação do histórico; data não disponível.</small>')+
+       '<button type="button" data-ministry-review-toggle="'+i+'">Revisar decisão</button>'+
+       '<div data-ministry-review-actions="'+i+'" hidden style="display:none"><div class="spread">'+
+       '<button type="button" data-ministry-history-approve="'+i+'">Aprovar</button>'+
+       '<button type="button" data-ministry-history-reject="'+i+'">Rejeitar / revogar</button></div></div></div>').join('')||
+       '<p class="muted">Nenhuma decisão registrada.</p>')+
+      '<details><summary>Eventos de conferência ('+history.length+')</summary>'+
+      history.slice().reverse().map(event=>'<div class="row"><small>'+
+       radarTimestamp(event.at)+' · '+esc(event.name)+' → '+esc(event.official)+
+       ' · '+statusLabel(event.action==='approve'?'approved':event.action==='revoke'?'revoked':'rejected')+
+       '</small></div>').join('')+'</details>';
      by('realMinistryReview').onclick=async ev=>{
-      const button=ev.target.closest('[data-ministry-approve],[data-ministry-reject]');
+      const toggle=ev.target.closest('[data-ministry-review-toggle]');
+      if(toggle){
+       const controls=by('realMinistryReview').querySelector('[data-ministry-review-actions="'+toggle.dataset.ministryReviewToggle+'"]');
+       if(controls){controls.hidden=!controls.hidden;controls.style.display=controls.hidden?'none':''}
+       return;
+      }
+      const button=ev.target.closest('[data-ministry-pending-approve],[data-ministry-pending-reject],[data-ministry-history-approve],[data-ministry-history-reject]');
       if(!button)return;
-      const i=Number(button.dataset.ministryApprove??button.dataset.ministryReject),item=records[i];
-      const approve=button.hasAttribute('data-ministry-approve');if(!item)return;
+      const pendingAction=button.hasAttribute('data-ministry-pending-approve')||button.hasAttribute('data-ministry-pending-reject');
+      const approve=button.hasAttribute('data-ministry-pending-approve')||button.hasAttribute('data-ministry-history-approve');
+      const i=Number(button.dataset.ministryPendingApprove??button.dataset.ministryPendingReject??
+        button.dataset.ministryHistoryApprove??button.dataset.ministryHistoryReject);
+      const item=(pendingAction?pending:archive)[i];if(!item)return;
+      if((item.status==='approved'&&approve)||(!approve&&['rejected','revoked'].includes(item.status))){
+       statusLine('realMinistryReviewMessage','Esta decisão já está registrada.');return;
+      }
       if(!confirm((approve?'Confirmar':'Rejeitar ou revogar')+' a equivalência "'+item.name+'" → "'+item.official+'"?'))return;
       button.disabled=true;
       try{
        const state=await api('/api/state');
        await send('/api/ministry-review',{revision:state.revision,official:item.official,name:item.name,approve});
        await loadMinistryReview();
-       statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':'Equivalência rejeitada/revogada.');
+       statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':'Equivalência rejeitada ou revogada.');
       }catch(err){statusLine('realMinistryReviewMessage',err.message)}
       finally{if(button.isConnected)button.disabled=false}
      };
