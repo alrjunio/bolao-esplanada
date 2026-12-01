@@ -171,7 +171,7 @@ def own(uid=Depends(session)):
     if uid==0: raise HTTPException(403,'Use administração')
     with connect() as c:
         _,g=game(c); g=g or {}; nick,rev,draft,bet=c.execute('SELECT nick,revision,draft,bet FROM users WHERE id=?',(uid,)).fetchone()
-        return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'), 'locked':g.get('locked',False),'lockedPastas':g.get('lockedPastas',[]),'extrasLocked':g.get('extrasLocked',False),'draft':json.loads(draft) if draft else None,'bet':json.loads(bet) if bet else None,'initialized':bool(g.get('reference'))}}
+        return {'revision':rev,'state':{'nick':nick,'reference':g.get('reference'), 'locked':bool(g.get('locked') or g.get('temporaryFullLock')),'lockedPastas':sorted(_ministry_locked_names(g)),'structureLocked':bool(g.get('temporaryStructureLock')),'extrasLocked':g.get('extrasLocked',False),'draft':json.loads(draft) if draft else None,'bet':json.loads(bet) if bet else None,'initialized':bool(g.get('reference'))}}
 
 def _ministry_known_names(g):
     """Names that may be used in newly submitted guesses; never infer aliases."""
