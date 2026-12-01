@@ -540,10 +540,16 @@ def canonical_bet_for_scoring(bet, g):
             if alias:
                 by_alias.setdefault(alias,set()).add(name)
     rows=bet.get('rows',[])
+    # A denomination awaiting an explicit decision has no competitive effect
+    # (including provisional penalties) until the administrator resolves it.
+    pending={norm(p.get('name')) for p in g.get('ministryProposals',[])
+             if p.get('status')=='pending'}
     # Choose exact-name bet rows first, then approved aliases, once per ministry.
     candidates=[]
     for index,row in enumerate(rows):
         name=norm(row.get('n'))
+        if name in pending and name not in by_alias:
+            continue
         target_set=by_alias.get(name,set())
         if len(target_set)==1:
             target=next(iter(target_set))
