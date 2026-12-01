@@ -176,6 +176,145 @@ class OfficialMinistryTests(unittest.TestCase):
         self.assertEqual(after['state'].get('published',[]),[])
         self.assertEqual(after['state'].get('lockedPastas',[]),[])
 
+    def make_player(self,nick):
+        player=TestClient(m.app)
+        registered=player.post('/api/register',json={
+            'nick':nick,'password':'local-player-password',
+            'invite':'test-invite','ageConfirmed':True})
+        self.assertEqual(registered.status_code,200,registered.text)
+        return player
+
+    def submit_rows(self,player,rows,draft_only=False):
+        current=player.get('/api/own').json()
+        state={'nick':current['state']['nick'],'rows':rows,'total':2,'extras':{}}
+        previous=current['state']['bet']
+        return player.put('/api/own',json={'revision':current['revision'],
+                  'state':{'draft':state,'bet':previous if draft_only else state}})
+
+    def approve_new_distinct_name(self,player,name):
+        proposed=player.post('/api/ministry-proposals',json={'name':name})
+        self.assertEqual(proposed.status_code,200,proposed.text)
+        revision=self.admin.get('/api/state').json()['revision']
+        approved=self.admin.post('/api/ministry-proposal-review',json={
+            'revision':revision,'name':name,'decision':'distinct'})
+        self.assertEqual(approved.status_code,200,approved.text)
+
+    def test_direct_api_rejects_locked_edit_delete_and_rename(self):
+        player=self.make_player('DirectLock')
+        try:
+            original=self.row('Justiça',action='Manter')
+            saved=self.submit_rows(player,[original])
+            self.assertEqual(saved.status_code,200,saved.text)
+            self.save_official('Justiça',action='Manter')
+            self.publish_official()
+            cases=[
+                [],
+                [{**original,'person':'Pessoa alterada'}],
+                [{**original,'n':'Justiça Renomeada'}],
+                [{**original,'a':'Renomear','origin':'Justiça'}],
+                [original,{**self.row('Justiça',action='Criar'),'n':'Justica'}],
+            ]
+            for rows in cases:
+                with self.subTest(rows=rows):
+                    result=self.submit_rows(player,rows)
+                    self.assertEqual(result.status_code,409,result.text)
+            after=player.get('/api/own').json()
+            self.assertEqual(after['state']['bet']['rows'],[original])
+        finally:player.close()
+
+    def test_structural_origin_cannot_bypass_locked_pasta(self):
+        player=self.make_player('DirectStructural')
+        try:
+            self.approve_new_distinct_name(player,'Saúde')
+            original=self.row('Justiça',action='Manter')
+            self.assertEqual(self.submit_rows(player,[original]).status_code,200)
+            self.save_official('Justiça',action='Manter')
+            self.publish_official()
+            for action in ('Criar','Extinguir','Fundir','Dividir','Renomear'):
+                with self.subTest(action=action):
+                    candidate=self.row('Saúde',action=action,origin='Justiça')
+                    request=self.submit_rows(player,[original,candidate])
+                    self.assertEqual(request.status_code,409,request.text)
+            self.assertEqual(player.get('/api/own').json()['state']['bet']['rows'],[original])
+        finally:player.close()
+
+    def test_unknown_names_require_proposal_then_admin_can_approve_distinct(self):
+        player=self.make_player('DistinctProposal')
+        try:
+            candidate=self.row('Instituto de Transportes')
+            refused=self.submit_rows(player,[candidate])
+            self.assertEqual(refused.status_code,409,refused.text)
+            refused_draft=self.submit_rows(player,[candidate],draft_only=True)
+            self.assertEqual(refused_draft.status_code,409,refused_draft.text)
+            self.assertIsNone(player.get('/api/own').json()['state']['bet'])
+            self.approve_new_distinct_name(player,'Instituto de Transportes')
+            saved=self.submit_rows(player,[candidate])
+            self.assertEqual(saved.status_code,200,saved.text)
+            self.assertEqual(player.get('/api/own').json()['state']['bet']['rows'],[candidate])
+        finally:player.close()
+
+    def test_pending_proposal_has_no_competitive_effect_and_rejection_blocks(self):
+        player=self.make_player('PendingProposal')
+        try:
+            name='Secretaria do Interior'
+            before=self.admin.get('/api/ranking')
+            self.assertEqual(before.status_code,200)
+            self.assertEqual(player.post('/api/ministry-proposals',json={'name':name}).status_code,200)
+            after=self.admin.get('/api/ranking')
+            self.assertEqual(before.json(),after.json())
+            self.assertIsNone(player.get('/api/own').json()['state']['bet'])
+            self.assertEqual(self.submit_rows(player,[self.row(name)]).status_code,409)
+            current=self.admin.get('/api/state').json()
+            rejected=self.admin.post('/api/ministry-proposal-review',json={
+                'revision':current['revision'],'name':name,'decision':'reject'})
+            self.assertEqual(rejected.status_code,200,rejected.text)
+            self.assertEqual(self.submit_rows(player,[self.row(name)]).status_code,409)
+        finally:player.close()
+
+    def test_explicit_alias_of_locked_ministry_cannot_be_submitted(self):
+        player=self.make_player('AliasProposal')
+        try:
+            self.save_official('Justiça',action='Manter')
+            self.publish_official()
+            alias='Ministério da Justiça Nacional'
+            proposed=player.post('/api/ministry-proposals',json={'name':alias})
+            self.assertEqual(proposed.status_code,200,proposed.text)
+            pending=self.admin.get('/api/ministry-proposals')
+            self.assertEqual(pending.status_code,200,pending.text)
+            self.assertTrue(any(p['name']==alias for p in pending.json()))
+            revision=self.admin.get('/api/state').json()['revision']
+            approval=self.admin.post('/api/ministry-review',json={
+                'revision':revision,'official':'Justiça',
+                'name':alias,'approve':True})
+            self.assertEqual(approval.status_code,200,approval.text)
+            state=self.admin.get('/api/state').json()['state']
+            self.assertIn(m.norm(alias),state['lockedPastas'])
+            attempted=self.submit_rows(player,[self.row(alias)])
+            self.assertEqual(attempted.status_code,409,attempted.text)
+            self.assertIsNone(player.get('/api/own').json()['state']['bet'])
+        finally:player.close()
+
+    def test_locked_alias_from_old_bet_cannot_be_modified_or_duplicated(self):
+        self.register_bet('LegacyAlias',[self.row('Secretaria de Justiça')],legacy=True)
+        self.save_official('Justiça',action='Manter')
+        self.publish_official()
+        revision=self.admin.get('/api/state').json()['revision']
+        approved=self.admin.post('/api/ministry-review',json={
+            'revision':revision,'official':'Justiça',
+            'name':'Secretaria de Justiça','approve':True})
+        self.assertEqual(approved.status_code,200,approved.text)
+        player=TestClient(m.app)
+        try:
+            self.assertEqual(player.post('/api/login',json={
+                'nick':'LegacyAlias','password':'local-player-password'}).status_code,200)
+            original=self.row('Secretaria de Justiça')
+            self.assertEqual(self.submit_rows(player,[original]).status_code,200)
+            for rows in ([{**original,'party':'PT'}],[original,original],[]):
+                with self.subTest(rows=rows):
+                    self.assertEqual(self.submit_rows(player,rows).status_code,409)
+            self.assertEqual(player.get('/api/own').json()['state']['bet']['rows'],[original])
+        finally:player.close()
+
     def test_structural_actions_keep_original_data_and_validated_revisions(self):
         for action in ('Criar','Extinguir','Fundir','Dividir','Renomear'):
             with self.subTest(action=action):
