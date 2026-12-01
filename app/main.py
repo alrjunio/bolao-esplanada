@@ -504,13 +504,28 @@ def ministry_candidates(c, g):
             if key and key not in known:
                 suggestions.setdefault(key,dict(name=name,count=0))
                 suggestions[key]['count']+=1
+    # Proposals are reviewable even before any participant can use them.
+    # Keep real bet counts and the original proposal spelling.
+    for proposal in g.get('ministryProposals',[]):
+        name=proposal.get('name','')
+        key=norm(name)
+        if key and key not in known and proposal.get('status','pending')=='pending':
+            suggestions.setdefault(key,dict(name=name,count=0))
+    proposal_names={norm(p.get('name')):p.get('name') for p in g.get('ministryProposals',[]) if norm(p.get('name'))}
     result=[]
     for o in official:
         target=norm(o.get('n'))
         aliases={norm(x) for x in o.get('ministryAliases',[])}
         rejected={norm(x) for x in o.get('ministryRejected',[])}
         events=[e for e in g.get('ministryReviewHistory',[]) if norm(e.get('official'))==target]
-        for key,data in suggestions.items():
+        # Recover decided pairs even without bets; do not invent decisions
+        # or expose a decided proposal as pending against unrelated targets.
+        candidates=dict(suggestions)
+        for name in o.get('ministryAliases',[])+o.get('ministryRejected',[])+[e.get('name') for e in events]:
+            key=norm(name)
+            if key and key!=target:
+                candidates.setdefault(key,dict(name=proposal_names.get(key,name),count=0))
+        for key,data in candidates.items():
             ratio=SequenceMatcher(None,target,key).ratio()
             last=next((e for e in reversed(events) if norm(e.get('name'))==key),None)
             status=('approved' if key in aliases else
