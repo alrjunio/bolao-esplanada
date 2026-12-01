@@ -510,7 +510,11 @@ async function adminRefresh(){
        (r.definitive||(!r.temporary&&r.blocked)?'disabled':'')+'>'+
        (r.temporary?'Desbloquear':'Bloquear')+'</button>'+
        (r.definitive?'<small>Bloqueio definitivo não removível</small>':'')+'</div></div>').join('')+'</div>'+
-      '<p id="lockCenterMessage" role="status"></p>';
+      '<div class="card"><h3>Últimas operações</h3>'+
+      (snapshot.operations||[]).map(op=>'<div class="row"><small>'+esc(new Date(op.at*1000).toLocaleString('pt-BR'))+
+       ' · '+esc(op.actor)+' · '+esc(op.action.replace('lock_center_',''))+
+       (op.ministry?' · '+esc(op.ministry):'')+'</small></div>').join('')+
+      '</div><p id="lockCenterMessage" role="status"></p>';
      const apply=()=>{
       const search=norm(by('lockCenterSearch').value),filter=by('lockCenterFilter').value;
       let visible=0;
