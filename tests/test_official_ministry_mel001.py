@@ -356,6 +356,45 @@ class OfficialMinistryTests(unittest.TestCase):
             self.assertTrue(any(p['status']=='pending' for p in after['ministryProposals']))
         finally:player.close()
 
+    def test_reject_conflicting_reference_and_distinct_alias_decisions(self):
+        player=self.make_player('AliasConflict')
+        try:
+            self.approve_new_distinct_name(player,'Saúde')
+            self.save_official('Segurança Pública')
+            self.register_bet('KnownReference',[self.row('Justiça')])
+            self.register_bet('KnownDistinct',[self.row('Saúde')])
+            state=self.admin.get('/api/state').json()
+            for forbidden in ('Justiça','Saúde'):
+                with self.subTest(name=forbidden):
+                    decision=self.admin.post('/api/ministry-review',json={
+                        'revision':state['revision'],
+                        'official':'Segurança Pública',
+                        'name':forbidden,'approve':True})
+                    self.assertEqual(decision.status_code,409,decision.text)
+            self.assertEqual(self.admin.get('/api/state').json(),state)
+        finally:player.close()
+
+    def test_prepublication_lock_extends_to_explicit_approved_alias(self):
+        player=self.make_player('AliasPrelock')
+        try:
+            self.save_official('Segurança Pública')
+            proposed=player.post('/api/ministry-proposals',json={
+                'name':'Secretaria de Segurança'})
+            self.assertEqual(proposed.status_code,200,proposed.text)
+            revision=self.admin.get('/api/state').json()['revision']
+            approved=self.admin.post('/api/ministry-review',json={
+                'revision':revision,'official':'Segurança Pública',
+                'name':'Secretaria de Segurança','approve':True})
+            self.assertEqual(approved.status_code,200,approved.text)
+            latest=self.admin.get('/api/state').json()
+            locked=self.admin.post('/api/lock-pasta',json={
+                'revision':latest['revision'],'names':['Segurança Pública']})
+            self.assertEqual(locked.status_code,200,locked.text)
+            blocked=self.submit_rows(player,[self.row('Secretaria de Segurança')])
+            self.assertEqual(blocked.status_code,409,blocked.text)
+            self.assertIsNone(player.get('/api/own').json()['state']['bet'])
+        finally:player.close()
+
     def test_structural_actions_keep_original_data_and_validated_revisions(self):
         for action in ('Criar','Extinguir','Fundir','Dividir','Renomear'):
             with self.subTest(action=action):
