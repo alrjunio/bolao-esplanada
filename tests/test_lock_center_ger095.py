@@ -211,6 +211,81 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertEqual(again.json()["status"],"rejected")
         self.assertEqual(self.save([self.row("Ministério da Segurança Pública")]).status_code,409)
 
+    def test_equivalence_decisions_persist_and_revocation_keeps_published_lock(self):
+        old=self.admin.get("/api/state").json()
+        official={**self.row("Justiça"),"source":"Fonte sintética",
+                  "structureConfirmed":True}
+        prepared=self.admin.put("/api/state",json={
+            "revision":old["revision"],"state":{**old["state"],"official":[official]}})
+        self.assertEqual(prepared.status_code,200,prepared.text)
+        proposal=self.player.post("/api/ministry-proposals",json={
+            "name":"Secretaria de Justiça"})
+        self.assertEqual(proposal.status_code,200,proposal.text)
+        publish=self.admin.post("/api/publish",json={
+            "revision":self.admin.get("/api/state").json()["revision"],"index":0})
+        self.assertEqual(publish.status_code,200,publish.text)
+        decision=self.admin.post("/api/ministry-review",json={
+            "revision":self.admin.get("/api/state").json()["revision"],
+            "official":"Justiça","name":"Secretaria de Justiça","approve":True})
+        self.assertEqual(decision.status_code,200,decision.text)
+        confirmed=self.admin.get("/api/ministry-review-history")
+        self.assertEqual(confirmed.status_code,200,confirmed.text)
+        self.assertEqual([event["action"] for event in confirmed.json()],["approve"])
+        reviewed=self.admin.get("/api/ministry-review").json()
+        self.assertTrue(any(r["status"]=="approved" for r in reviewed
+                            if r["name"]=="Secretaria de Justiça"))
+        revoked=self.admin.post("/api/ministry-review",json={
+            "revision":self.admin.get("/api/state").json()["revision"],
+            "official":"Justiça","name":"Secretaria de Justiça","approve":False})
+        self.assertEqual(revoked.status_code,200,revoked.text)
+        history=self.admin.get("/api/ministry-review-history").json()
+        self.assertEqual([event["action"] for event in history],["approve","revoke"])
+        latest=self.admin.get("/api/state").json()
+        self.assertIn(m.norm("Secretaria de Justiça"),latest["state"]["lockedPastas"])
+        self.assertEqual(len(latest["state"]["ministryReviewHistory"]),2)
+        review=self.admin.get("/api/ministry-review").json()
+        self.assertTrue(any(r["status"]=="revoked" for r in review
+                            if r["name"]=="Secretaria de Justiça"))
+        # Direct API bypass remains forbidden after an alias is revoked.
+        self.assertEqual(self.save([self.row("Secretaria de Justiça")]).status_code,409)
+
+    def test_rejected_equivalence_stays_decided_without_synthetic_history(self):
+        state=self.admin.get("/api/state").json()
+        official={**self.row("Justiça"),"source":"Fonte sintética",
+                  "structureConfirmed":True}
+        self.assertEqual(self.admin.put("/api/state",json={
+            "revision":state["revision"],"state":{**state["state"],
+            "official":[official]}}).status_code,200)
+        proposed=self.player.post("/api/ministry-proposals",json={
+            "name":"Secretaria de Justiça"})
+        self.assertEqual(proposed.status_code,200,proposed.text)
+        self.assertEqual(self.admin.get("/api/ministry-review-history").json(),[])
+        denied=self.admin.post("/api/ministry-review",json={
+            "revision":self.admin.get("/api/state").json()["revision"],
+            "official":"Justiça","name":"Secretaria de Justiça","approve":False})
+        self.assertEqual(denied.status_code,200,denied.text)
+        history=self.admin.get("/api/ministry-review-history").json()
+        self.assertEqual([event["action"] for event in history],["reject"])
+        self.assertEqual(self.admin.get("/api/ministry-review-history").json(),history)
+        proposals=self.admin.get("/api/ministry-proposals").json()
+        self.assertTrue(any(x["status"]=="rejected" for x in proposals
+                            if x["name"]=="Secretaria de Justiça"))
+        review=self.admin.get("/api/ministry-review").json()
+        self.assertTrue(any(r["status"]=="rejected" for r in review
+                            if r["name"]=="Secretaria de Justiça"))
+        repeated=self.admin.post("/api/ministry-review",json={
+            "revision":self.admin.get("/api/state").json()["revision"],
+            "official":"Justiça","name":"Secretaria de Justiça","approve":False})
+        self.assertEqual(repeated.status_code,409,repeated.text)
+        self.assertEqual(self.admin.get("/api/ministry-review-history").json(),history)
+        # Ordinary admin state writes must not erase historical decisions.
+        current=self.admin.get("/api/state").json()
+        saved=self.admin.put("/api/state",json={
+            "revision":current["revision"],
+            "state":{**current["state"],"ministryReviewHistory":[]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(self.admin.get("/api/ministry-review-history").json(),history)
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
