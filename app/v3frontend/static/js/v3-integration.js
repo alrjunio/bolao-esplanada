@@ -533,11 +533,11 @@ async function adminRefresh(){
       }
       ministryDecisionBusy=true;button.disabled=true;
       try{
-       if(!Number.isInteger(item.revision)){statusLine('realMinistryReviewMessage','Decisão histórica sem referência atual. Atualize a conferência.');return;}
+       if(!Number.isInteger(item.revision)||!item.referenceId){statusLine('realMinistryReviewMessage','Decisão histórica sem referência atual. Atualize a conferência.');return;}
        if(!await confirmMinistryDecision((approve?'Confirmar':item.status==='approved'?'Revogar':'Rejeitar')+' a equivalência "'+item.name+'" → "'+item.official+'"?','realMinistryReviewMessage')){
         statusLine('realMinistryReviewMessage','Operação cancelada. Nenhuma alteração realizada.');return;
        }
-       await send('/api/ministry-review',{revision:item.revision,official:item.official,name:item.name,approve});
+       await send('/api/ministry-review',{revision:item.revision,referenceId:item.referenceId,name:item.name,approve});
        await refreshMinistrySections();
        statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':item.status==='approved'?'Aprovação revogada.':'Equivalência rejeitada.');
       }catch(err){
@@ -558,14 +558,23 @@ async function adminRefresh(){
       '<div class="card"><b>'+esc(item.name)+'</b><p>'+esc(item.status)+'</p>'+
       (item.status==='pending'?'<label>Denominação principal da nova referência<input maxlength="300" data-proposal-reference="'+i+'" value="'+esc(item.name)+'"></label><div class="spread"><button type="button" data-proposal-distinct="'+i+'">Criar ministério de referência</button>'+
        '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div>'+
-       '<label>Possível equivalência (somente sugestão)<select data-proposal-target="'+i+'"><option value="">Escolha o ministério existente</option>'+
-       (item.suggestions||[]).map(x=>'<option value="'+esc(x.official)+'">'+esc(x.official)+' · similaridade '+x.similarity+'%</option>').join('')+
+       '<label>Pesquisar referência cadastrada<input type="search" data-proposal-search="'+i+'" placeholder="Filtrar ministérios pelo nome"></label><label>Selecione o ministério de destino<select data-proposal-target="'+i+'"><option value="">Escolha o ministério existente</option>'+
+       (item.suggestions||[]).map(x=>'<option value="'+esc(x.referenceId)+'">'+esc(x.official)+' · similaridade '+x.similarity+'%</option>').join('')+
        '</select></label><button type="button" data-proposal-alias="'+i+'">Vincular a ministério existente</button>':'')+'</div>').join('')+
       (pending.length?'':'<p class="muted">Nenhuma solicitação pendente.</p>')+
       '<details><summary>Histórico de conferências ('+history.length+')</summary>'+history.map(item=>
        '<div class="row"><strong>'+esc(item.name)+'</strong> — '+esc(item.status==='approved-distinct'?'Liberado como distinto':
         item.status==='approved-alias'?'Equivalente':item.status==='rejected'?'Rejeitado':item.status)+(item.referenceName?' · Referência: '+esc(item.referenceName):'')+'</div>').join('')+'</details>'+
       '<p class="muted">Criar referência não publica resultado, não altera a estrutura original nem concede pontos.</p>';
+     by('realMinistryProposals').oninput=event=>{
+      const input=event.target.closest('[data-proposal-search]');if(!input)return;
+      const index=Number(input.dataset.proposalSearch),item=pending[index];
+      const list=by('realMinistryProposals').querySelector('[data-proposal-target="'+index+'"]');
+      if(!item||!list)return;
+      const selected=list.value,term=norm(input.value);
+      list.innerHTML='<option value="">Escolha o ministério existente</option>'+(item.suggestions||[]).filter(x=>norm(x.official).includes(term)).map(x=>'<option value="'+esc(x.referenceId)+'">'+esc(x.official)+'</option>').join('');
+      if([...list.options].some(x=>x.value===selected))list.value=selected;
+     };
      by('realMinistryProposals').onclick=async event=>{
       const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject],[data-proposal-alias]');
       if(!button||ministryDecisionBusy)return;
@@ -574,15 +583,16 @@ async function adminRefresh(){
       const index=Number(approve?button.dataset.proposalDistinct:alias?button.dataset.proposalAlias:button.dataset.proposalReject),item=pending[index];
       if(!item)return;
       const target=alias?by('realMinistryProposals').querySelector('[data-proposal-target="'+index+'"]')?.value:'';
-      if(alias&&!target){statusLine('realMinistryProposalsMessage','Selecione o ministério existente para confirmar a equivalência.');return}
+      const selectedReference=(item.suggestions||[]).find(x=>x.referenceId===target);
+      if(alias&&!selectedReference){statusLine('realMinistryProposalsMessage','Selecione o ministério existente para confirmar a equivalência.');return}
       const principal=approve?by('realMinistryProposals').querySelector('[data-proposal-reference="'+index+'"]')?.value.trim():'';
       if(approve&&!principal){statusLine('realMinistryProposalsMessage','Informe a denominação principal da referência.');return}
       ministryDecisionBusy=true;button.disabled=true;
       try{
-       if(!await confirmMinistryDecision((alias?'Vincular a '+target:approve?'Criar referência '+principal+' a partir de':'Rejeitar')+' a denominação '+item.name+'?','realMinistryProposalsMessage')){
+       if(!await confirmMinistryDecision((alias?'Vincular a '+selectedReference.official:approve?'Criar referência '+principal+' a partir de':'Rejeitar')+' a denominação '+item.name+'?','realMinistryProposalsMessage')){
         statusLine('realMinistryProposalsMessage','Operação cancelada. Nenhuma alteração realizada.');return;
        }
-       if(alias)await send('/api/ministry-review',{revision:item.revision,official:target,name:item.name,approve:true});
+       if(alias)await send('/api/ministry-review',{revision:item.revision,referenceId:target,name:item.name,approve:true});
        else await send('/api/ministry-proposal-review',{revision:item.revision,name:item.name,decision:approve?'create-reference':'reject',...(approve?{referenceName:principal}:{})});
        await refreshMinistrySections();
        statusLine('realMinistryProposalsMessage','Decisão administrativa registrada.');
