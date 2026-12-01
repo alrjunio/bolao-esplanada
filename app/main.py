@@ -930,7 +930,12 @@ def official_preview(index:int):
                 'previewOnly':True}
 
 
-def individual_apuration(bet,g):
+def _apuration_digest(value):
+    return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,
+                                    separators=(',',':')).encode('utf-8')).hexdigest()
+
+
+def individual_apuration(bet,g,identity=None):
     provenance=[]
     projected=canonical_bet_for_scoring(bet,g,provenance)
     trace=[]
@@ -938,21 +943,41 @@ def individual_apuration(bet,g):
     published={norm(r.get('n')):r for r in g.get('published',[]) if r.get('source','').strip()}
     rows=[]
     original_rows=bet.get('rows',[])
+    # Identity is scoped to the original row and its occurrence, never to the
+    # mutable canonical projection. Exact duplicate legacy rows remain distinct.
+    occurrences={}
+    identifiers=[]
+    for original in original_rows:
+        digest=_apuration_digest(original)
+        occurrence=occurrences.get(digest,0)
+        occurrences[digest]=occurrence+1
+        identifiers.append('row-'+_apuration_digest([identity,digest,occurrence]))
     for i,row in enumerate(projected.get('rows',[])):
         original=original_rows[provenance[i]]
         official=published.get(norm(row.get('n')))
         entries=[e for e in trace if e['rowIndex']==i]
-        rows.append({'id':_reference_id(original.get('n')),'original':original,
+        rows.append({'id':identifiers[provenance[i]],'rowId':identifiers[provenance[i]],
+                     'ministryId':_reference_id(original.get('n')),
+                     'canonicalMinistryId':_reference_id(row.get('n')),'original':original,
                      'canonicalName':row.get('n'),'canonicalOrigin':row.get('origin'),
                      'official':official,'criteria':entries,'points':sum(e['points'] for e in entries),
                      'status':'apured' if official or g.get('final') else 'pending'})
     selected=set(provenance)
     for i,original in enumerate(original_rows):
         if i not in selected:
-            rows.append({'id':_reference_id(original.get('n')),'original':original,
+            rows.append({'id':identifiers[i],'rowId':identifiers[i],
+                         'ministryId':_reference_id(original.get('n')),
+                         'canonicalMinistryId':None,'original':original,
                          'canonicalName':None,'official':None,'criteria':[],'points':0,
                          'status':'not-counted'})
     general=[e for e in trace if e['rowIndex'] is None]
+    # A content revision identifies the actual individual apuration, independent
+    # of global revisions caused by unrelated editorial or administrative writes.
+    for row in rows:
+        row['apurationRevisionId']='apur-'+_apuration_digest({
+            'rowId':row['rowId'],'canonicalMinistryId':row['canonicalMinistryId'],
+            'canonicalOrigin':row.get('canonicalOrigin'),'official':row['official'],
+            'criteria':row['criteria'],'status':row['status'],'points':row['points']})
     return {'rawPoints':result['pts'],'points':max(0,result['pts']),
             'floorAdjustment':max(0,-result['pts']),'rows':rows,'generalCriteria':general,
             'predictedTotal':bet.get('total'),'officialTotal':g.get('total') if g.get('final') else None,
@@ -971,7 +996,7 @@ def my_apuration(uid=Depends(session)):
         if not raw:
             return {'hasBet':False,'revision':revision,'points':0,'position':None,'rows':[]}
         bet=json.loads(raw)
-        result=individual_apuration(bet,g)
+        result=individual_apuration(bet,g,identity or str(uid))
         higher=0
         for (other,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
             try: higher+=max(0,score(canonical_bet_for_scoring(json.loads(other),g),g)['pts'])>result['points']
@@ -981,7 +1006,24 @@ def my_apuration(uid=Depends(session)):
             event=json.loads(detail)
             if event.get('account_uuid')==identity and event.get('bet')==bet and event.get('previous')!=bet:
                 saved=ts;break
+        # Expose only existing, attributable equivalence history. Legacy audit
+        # entries containing only a mutable row index cannot establish a past
+        # individual calculation and must not be presented as such.
+        relevant={norm(r['original'].get('n')) for r in result['rows']}
+        relevant.update(norm(r.get('canonicalName')) for r in result['rows'] if r.get('canonicalName'))
+        published_names={norm(r.get('n')) for r in g.get('published',[]) if r.get('source','').strip()}
+        history=[{'at':e.get('at'),'action':e.get('action'),'name':e.get('name'),
+                  'official':e.get('official')}
+                 for e in g.get('ministryReviewHistory',[])
+                 if e.get('at') and norm(e.get('name')) in relevant
+                 and norm(e.get('official')) in published_names]
+        fingerprint={'rows':sorted(r['apurationRevisionId'] for r in result['rows']),
+                     'generalCriteria':result['generalCriteria'],'predictedTotal':result['predictedTotal'],
+                     'officialTotal':result['officialTotal'],'final':result['final'],
+                     'rawPoints':result['rawPoints'],'points':result['points']}
         return {**result,'hasBet':True,'revision':revision,'position':higher+1,
+                'apurationRevisionId':'apur-'+_apuration_digest(fingerprint),
+                'equivalenceHistory':history,
                 'savedAt':saved,'apuredCount':sum(r['status']=='apured' for r in result['rows']),
                 'pendingCount':sum(r['status']=='pending' for r in result['rows'])}
 
