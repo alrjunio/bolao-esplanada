@@ -588,11 +588,25 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertEqual(set(ids),set(index(approved)))
         self.assertEqual(sum(r["status"]=="not-counted" for r in approved["rows"]),1)
         self.assertEqual(approved["points"],m.score(m.canonical_bet_for_scoring(bet,linked),linked)["pts"])
-        # The other ministry moves to a different projected trace position,
-        # but its revision must remain stable when its actual calculation is unchanged.
-        a=next(r for r in initial["rows"] if r["original"]["n"]==other)
-        b=next(r for r in approved["rows"] if r["original"]["n"]==other)
+        # Exact matches are projected before aliases and unmatched rows.
+        # The distinct published ministry stays at index zero in this fixture.
+        # Add an unrelated unpublished legacy row BEFORE the variants, and
+        # publish it in both states only via finalization (not a new result).
+        # Its final penalties are identical, but the approved alias moves ahead
+        # of it, changing its projected index without changing its calculation.
+        unaffected=self.row("Pasta legada independente")
+        shifted_bet={**bet,"rows":[unaffected,*bet["rows"]]}
+        initial_shift=projection({**state,"final":True},p=shifted_bet)
+        approved_shift=projection({**linked,"final":True},p=shifted_bet)
+        a=next(r for r in initial_shift["rows"] if r["original"]["n"]==unaffected["n"])
+        b=next(r for r in approved_shift["rows"] if r["original"]["n"]==unaffected["n"])
+        self.assertEqual(a["criteria"][0]["rowIndex"],1)
+        self.assertEqual(b["criteria"][0]["rowIndex"],2)
         self.assertNotEqual(a["criteria"][0]["rowIndex"],b["criteria"][0]["rowIndex"])
+        self.assertEqual(a["rowId"],b["rowId"])
+        self.assertEqual(a["points"],b["points"])
+        self.assertEqual([{k:v for k,v in e.items() if k!="rowIndex"} for e in a["criteria"]],
+                         [{k:v for k,v in e.items() if k!="rowIndex"} for e in b["criteria"]])
         self.assertEqual(a["apurationRevisionId"],b["apurationRevisionId"])
         self.assertTrue(any(ids[k]["apurationRevisionId"]!=index(approved)[k]["apurationRevisionId"] for k in ids))
         self.assertEqual(index(projection(state)),ids)
