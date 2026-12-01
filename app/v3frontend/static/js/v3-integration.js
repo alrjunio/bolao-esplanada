@@ -7,7 +7,7 @@ const norm=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLo
 const statusLine=(id,msg)=>{const n=by(id);if(n)n.textContent=msg};
 const party=['AGIR','AVANTE','CIDADANIA','DC','DEMOCRATA','MDB','MISSÃO','MOBILIZA','NOVO','PCB','PCdoB','PCO','PDT','PL','PODE','PP','PRD','PRTB','PSB','PSD','PSDB','PSOL','PSTU','PT','PV','REDE','REPUBLICANOS','SOLIDARIEDADE','UNIÃO','UP','Sem filiação partidária'];
 const fallback=['Agricultura e Pecuária','Cidades','Ciência, Tecnologia e Inovação','Comunicações','Cultura','Defesa','Desenvolvimento Agrário e Agricultura Familiar','Desenvolvimento e Assistência Social, Família e Combate à Fome','Desenvolvimento, Indústria, Comércio e Serviços','Direitos Humanos e da Cidadania','Educação','Empreendedorismo, Microempresa e Empresa de Pequeno Porte','Esporte','Fazenda','Gestão e Inovação em Serviços Públicos','Igualdade Racial','Integração e Desenvolvimento Regional','Justiça e Segurança Pública','Meio Ambiente e Mudança do Clima','Minas e Energia','Mulheres','Pesca e Aquicultura','Planejamento e Orçamento','Portos e Aeroportos','Povos Indígenas','Previdência Social','Relações Exteriores','Saúde','Trabalho e Emprego','Transportes'];
-const allowed=new Set(['inicio','painel','palpites','ranking','radar','confirmacoes','regras','admin','resultados','bloqueios','editorial','outros']);
+const allowed=new Set(['inicio','painel','palpites','ranking','radar','confirmacoes','regras','admin','resultados','bloqueios','editorial','outros','apuracao']);
 document.addEventListener('click',e=>{
  const a=e.target.closest('[data-go]');
  if(!a)return;
@@ -15,6 +15,7 @@ document.addEventListener('click',e=>{
  if(!allowed.has(route)||(['admin','resultados','bloqueios','editorial'].includes(route)&&role!=='admin')){
   e.stopImmediatePropagation();e.preventDefault();return;
  }
+ if(route==='apuracao'){if(role==='participant')loadApuration();else{e.stopImmediatePropagation();e.preventDefault();}return;}
  if(route==='outros'&&by('outros'))return;
 },true);
 document.querySelectorAll('[data-go]').forEach(n=>{if(!allowed.has(n.dataset.go))n.style.display='none'});
@@ -34,7 +35,7 @@ let role='anonymous',own=null,admin=null,rank=null,radar=null;
 let ministrySimilarityMinimum=60;
 let predictionsBusy=false;
 let predictionAutosaveTimer=null;
-window.__v3AllowScreen=id=>allowed.has(id)&&!(['admin','resultados','bloqueios','editorial'].includes(id)&&role!=='admin')&&!(id==='palpites'&&role==='admin')&&(role!=='anonymous'||['inicio','painel','regras','radar','confirmacoes'].includes(id));
+window.__v3AllowScreen=id=>allowed.has(id)&&!(['admin','resultados','bloqueios','editorial'].includes(id)&&role!=='admin')&&!(['palpites','apuracao'].includes(id)&&role==='admin')&&(role!=='anonymous'||['inicio','painel','regras','radar','confirmacoes'].includes(id));
 function select(options,val,attrs){return '<select '+(attrs||'')+'>'+options.map(v=>'<option value="'+esc(v)+'"'+(String(v)===String(val)?' selected':'')+'>'+esc(v||'Selecione')+'</option>').join('')+'</select>'}
 function goSafe(screen){if(typeof go==='function')go(screen);else location.hash=screen}
 function gate(){
@@ -64,11 +65,32 @@ async function logoutToLogin(){
 }
 function setDashboard(){
  const n=by('painel');if(!n)return;
- const items=[['palpites','✎','Meus palpites','Preencha e salve suas previsões'],['ranking','♜','Ranking geral','Acompanhe os pontos'],['radar','◎','Radar da Esplanada','Registros editoriais'],['confirmacoes','✓','Confirmações','Informações oficialmente publicadas'],['regras','?','Como jogar','Regras e privacidade']];
+ const items=[['palpites','✎','Meus palpites','Preencha e salve suas previsões'],['ranking','♜','Ranking geral','Acompanhe os pontos'],['apuracao','✓','Minha Apuração','Entenda sua pontuação'],['radar','◎','Radar da Esplanada','Registros editoriais'],['confirmacoes','✓','Confirmações','Informações oficialmente publicadas'],['regras','?','Como jogar','Regras e privacidade']];
  n.innerHTML='<div class="hero"><h1>Bolão da Esplanada 2027</h1><p>Preveja • Compita • Conquiste</p></div>'+
  '<div class="grid two">'+items.map(v=>'<button class="card tile" data-go="'+v[0]+'"><span class="symbol">'+v[1]+'</span><h3>'+v[2]+'</h3><small>'+v[3]+'</small></button>').join('')+'</div>'+
  '<div class="card"><button id="realLogout">Sair da conta</button></div>';
  by('realLogout').onclick=logoutToLogin;
+}
+async function loadApuration(){
+ const n=by('apuracao');if(!n||role!=='participant')return;
+ n.innerHTML='<h1>Minha Apuração</h1><p role="status">Consultando apuração...</p>';
+ try{
+  const data=await api('/api/my-apuration');
+  if(role!=='participant')return;
+  if(!data.hasBet){n.innerHTML='<h1>Minha Apuração</h1><div class="card">Nenhum palpite definitivo registrado.</div>';return;}
+  const signed=v=>(v>0?'+':'')+String(v);
+  const names={person:'Titular',party:'Partido',status:'Situação',structure:'Ação estrutural',bonus:'Bônus',total:'Total de ministérios',extra:'Previsão complementar'};
+  const criteria=items=>items.length?items.map(e=>'<div class="spread"><span>'+esc(names[e.criterion]||e.criterion)+' — '+esc(e.reason)+'</span><strong>'+esc(signed(e.points))+'</strong></div>').join(''):'<p class="muted">Nenhum lançamento de pontos neste momento.</p>';
+  const fields=[['n','Ministério'],['person','Titular'],['party','Partido'],['status','Situação'],['a','Ação'],['origin','Origem']];
+  n.innerHTML='<h1>Minha Apuração</h1><div class="grid two">'+
+   [['Pontuação',data.points],['Posição',data.position+'º'],['Apurados',data.apuredCount],['Aguardando',data.pendingCount]].map(x=>'<div class="card"><small>'+esc(x[0])+'</small><div class="metric">'+esc(x[1])+'</div></div>').join('')+'</div>'+
+   '<div class="card"><p>Pontuação bruta: '+esc(data.rawPoints)+' · Ajuste piso zero: '+esc(data.floorAdjustment)+'</p><small>Último salvamento definitivo identificado: '+esc(radarTimestamp(data.savedAt))+'</small></div>'+
+   (data.rows||[]).map(r=>'<details class="card"><summary><strong>'+esc(r.original.n)+'</strong> · '+esc(r.status==='apured'?signed(r.points)+' pts':r.status==='pending'?'Aguardando apuração':'Não contabilizado')+'</summary>'+
+    (r.canonicalName&&norm(r.canonicalName)!==norm(r.original.n)?'<p>Equivalência reconhecida: '+esc(r.canonicalName)+'</p>':'')+
+    '<div class="tablewrap"><table><thead><tr><th>Critério</th><th>Palpite original</th><th>Publicado</th></tr></thead><tbody>'+fields.map(([key,label])=>'<tr><td>'+label+'</td><td>'+esc(r.original[key]||'—')+'</td><td>'+esc(r.official?.[key]||'—')+'</td></tr>').join('')+'</tbody></table></div>'+
+    criteria(r.criteria||[])+'</details>').join('')+
+   '<div class="card"><h3>Previsão do total e demais lançamentos</h3><p>Previsto: '+esc(data.predictedTotal??'—')+' · Oficial: '+esc(data.officialTotal??'Aguardando finalização')+'</p>'+criteria(data.generalCriteria||[])+'</div>';
+ }catch(e){n.innerHTML='<h1>Minha Apuração</h1><p role="status">'+esc(e.message)+'</p>'}
 }
 async function loadRanking(){
  const n=by('ranking');if(!n)return;
@@ -983,6 +1005,7 @@ async function adminRefresh(){
 async function start(){
  try{
   const session=await api('/api/me');role=session.role||'participant';
+  if(role==='participant'&&!by('apuracao')){const section=document.createElement('section');section.id='apuracao';section.className=by('ranking').className;by('ranking').after(section);}
   setDashboard();
   if(role==='admin'){document.querySelectorAll('[data-go="palpites"]').forEach(n=>n.style.display='none');await adminRefresh()}
   else {document.querySelectorAll('[data-go="admin"],[data-go="resultados"],[data-go="bloqueios"],[data-go="editorial"]').forEach(n=>n.style.display='none');own=await api('/api/own');renderPredictions()}
@@ -990,7 +1013,7 @@ async function start(){
   const requested=location.hash.slice(1);
   const destination=role==='admin'?'admin':'painel';
   if(!requested || requested==='inicio' || !window.__v3AllowScreen(requested))goSafe(destination);
-  else goSafe(requested);
+  else {if(requested==='apuracao')await loadApuration();goSafe(requested);}
  }catch(e){
   if(/Entre na sua conta|HTTP 401/.test(e.message))gate();
   else {gate();const n=by('realAuthError');if(n)n.textContent='Serviço indisponível: '+e.message}

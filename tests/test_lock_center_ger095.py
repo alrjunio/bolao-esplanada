@@ -512,6 +512,177 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertEqual(self.change("lock","Saúde").status_code,200)
         self.assertEqual(self.player.get("/api/collective-quotations").json(),{"ministries":[]})
 
+    def test_exp004_native_trace_and_dev041_projection(self):
+        principal="Segurança Pública"
+        variant="Ministério da Segurança Pública"
+        other="Justiça e Segurança Pública"
+        row=lambda name,person="Geraldo Alckmin": {**self.row(name,person),"party":"PSB"}
+        official={**row(principal),"source":"Fonte sintética","structureConfirmed":True,
+                  "ministryAliases":[m.norm(variant)]}
+        second={**row(other,"Outra pessoa"),"source":"Fonte sintética","structureConfirmed":True}
+        state={"published":[official,second],"total":2,"final":True}
+        bet={"rows":[row(principal),row(variant),row(other)],"total":2,"extras":{}}
+        result=m.individual_apuration(bet,state)
+        expected=m.score(m.canonical_bet_for_scoring(bet,state),state)["pts"]
+        self.assertEqual(result["rawPoints"],expected)
+        self.assertEqual(result["points"],max(0,expected))
+        self.assertEqual(sum(r["points"] for r in result["rows"])+sum(e["points"] for e in result["generalCriteria"]),expected)
+        self.assertEqual(sum(r["status"]=="not-counted" for r in result["rows"]),1)
+        self.assertEqual(next(r for r in result["rows"] if r["original"]["n"]==principal)["points"],20)
+        self.assertTrue(any(e["reason"]=="Titular em outra pasta" for r in result["rows"] for e in r["criteria"]))
+        self.assertEqual(result["generalCriteria"][0]["points"],50)
+        legacy=m.individual_apuration({"rows":[row(variant)],"total":2},state)
+        self.assertEqual(legacy["rows"][0]["canonicalName"],principal)
+        self.assertEqual(legacy["rows"][0]["points"],20)
+        self.assertEqual(legacy["rows"][0]["original"]["n"],variant)
+        wrong=m.individual_apuration({"rows":[{**row(principal,"Desconhecido"),"party":"PT","status":"Mantido","a":"Criar"}],"total":99},state)
+        self.assertLess(wrong["rawPoints"],0)
+        self.assertEqual(wrong["points"],0)
+        self.assertEqual(wrong["floorAdjustment"],-wrong["rawPoints"])
+        created={**official,"a":"Criar"}
+        structural=m.individual_apuration({"rows":[{**row(principal),"a":"Criar"}]},{"published":[created]})
+        self.assertTrue(any(e["criterion"]=="structure" and e["points"]==15 for e in structural["rows"][0]["criteria"]))
+
+    def test_exp004_authenticated_own_bet_and_ranking(self):
+        self.assertEqual(self.admin.get("/api/my-apuration").status_code,403)
+        with TestClient(m.app) as anonymous:
+            self.assertEqual(anonymous.get("/api/my-apuration").status_code,401)
+        self.assertFalse(self.player.get("/api/my-apuration").json()["hasBet"])
+        self.assertEqual(self.save([self.row("Justiça")]).status_code,200)
+        current=self.admin.get("/api/state").json()
+        published={**self.row("Justiça"),"source":"Fonte sintética","structureConfirmed":True}
+        secret={**self.row("Saúde","Titular não publicado"),"source":"Fonte sintética","structureConfirmed":True}
+        saved=self.admin.put("/api/state",json={"revision":current["revision"],"state":{**current["state"],"official":[published,secret]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(self.admin.post("/api/publish",json={"revision":saved.json()["revision"],"index":0}).status_code,200)
+        result=self.player.get("/api/my-apuration")
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertNotIn("Titular não publicado",result.text)
+        self.assertEqual(result.json()["points"],self.player.get("/api/ranking").json()["ranking"][0]["pts"])
+        self.assertEqual(result.json()["rows"][0]["points"],20)
+
+    def test_exp004_residual_duplicate_identity_and_equivalence_lifecycle(self):
+        import json
+        from copy import deepcopy
+        principal="Segurança Pública"
+        variant="Ministério da Segurança Pública"
+        other="Justiça e Segurança Pública"
+        original=self.row(variant)
+        bet={"rows":[original.copy(),original.copy(),self.row(other)],"total":2}
+        before=deepcopy(bet)
+        official={**self.row(principal),"source":"Fonte sintética","structureConfirmed":True}
+        other_official={**self.row(other),"source":"Fonte sintética","structureConfirmed":True}
+        state={"published":[official,other_official]}
+        def projection(g,identity="account-a",p=bet):
+            return m.individual_apuration(p,g,identity)
+        def index(result):
+            return {r["rowId"]:r for r in result["rows"]}
+        initial=projection(state)
+        ids=index(initial)
+        self.assertEqual(len(ids),3)
+        self.assertEqual(len({r["ministryId"] for r in initial["rows"]}),2)
+        self.assertEqual(set(ids),set(index(projection(json.loads(json.dumps(state)),p=json.loads(json.dumps(bet))))))
+        self.assertFalse(set(ids)&set(index(projection(state,"account-b"))))
+        linked={"published":[{**official,"ministryAliases":[m.norm(variant)]},other_official]}
+        approved=projection(linked)
+        self.assertEqual(set(ids),set(index(approved)))
+        self.assertEqual(sum(r["status"]=="not-counted" for r in approved["rows"]),1)
+        self.assertEqual(approved["points"],m.score(m.canonical_bet_for_scoring(bet,linked),linked)["pts"])
+        # Exact matches are projected before aliases and unmatched rows.
+        # The distinct published ministry stays at index zero in this fixture.
+        # Add an unrelated unpublished legacy row BEFORE the variants, and
+        # publish it in both states only via finalization (not a new result).
+        # Its final penalties are identical, but the approved alias moves ahead
+        # of it, changing its projected index without changing its calculation.
+        unaffected=self.row("Pasta legada independente")
+        shifted_bet={**bet,"rows":[unaffected,*bet["rows"]]}
+        initial_shift=projection({**state,"final":True},p=shifted_bet)
+        approved_shift=projection({**linked,"final":True},p=shifted_bet)
+        a=next(r for r in initial_shift["rows"] if r["original"]["n"]==unaffected["n"])
+        b=next(r for r in approved_shift["rows"] if r["original"]["n"]==unaffected["n"])
+        self.assertEqual(a["criteria"][0]["rowIndex"],1)
+        self.assertEqual(b["criteria"][0]["rowIndex"],2)
+        self.assertNotEqual(a["criteria"][0]["rowIndex"],b["criteria"][0]["rowIndex"])
+        self.assertEqual(a["rowId"],b["rowId"])
+        self.assertEqual(a["points"],b["points"])
+        self.assertEqual([{k:v for k,v in e.items() if k!="rowIndex"} for e in a["criteria"]],
+                         [{k:v for k,v in e.items() if k!="rowIndex"} for e in b["criteria"]])
+        self.assertEqual(a["apurationRevisionId"],b["apurationRevisionId"])
+        self.assertTrue(any(ids[k]["apurationRevisionId"]!=index(approved)[k]["apurationRevisionId"] for k in ids))
+        self.assertEqual(index(projection(state)),ids)
+        self.assertEqual(bet,before)
+
+    def test_exp004_residual_history_privacy_and_irrelevant_revision(self):
+        from copy import deepcopy
+        principal="Segurança Pública"
+        variant="Ministério da Segurança Pública"
+        distinct="Justiça e Segurança Pública"
+        current=self.admin.get("/api/state").json()
+        rows=[{**self.row(n),"source":"Fonte sintética","structureConfirmed":True}
+              for n in (principal,distinct)]
+        saved=self.admin.put("/api/state",json={"revision":current["revision"],
+            "state":{**current["state"],"reference":[principal,variant,distinct],"official":rows}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(self.save([self.row(variant)]).status_code,200)
+        original=self.player.get("/api/own").json()["state"]["bet"]
+        published=self.admin.post("/api/publish",json={"revision":self.center()["revision"],"index":0})
+        self.assertEqual(published.status_code,200,published.text)
+        def apuration(client=self.player):
+            r=client.get("/api/my-apuration")
+            self.assertEqual(r.status_code,200,r.text)
+            return r.json()
+        initial=apuration()
+        self.assertEqual(initial["equivalenceHistory"],[])
+        def decide(approve):
+            response=self.admin.post("/api/ministry-review",json={
+                "revision":self.center()["revision"],"referenceId":m._reference_id(principal),
+                "name":variant,"approve":approve})
+            self.assertEqual(response.status_code,200,response.text)
+        decide(True)
+        approved=apuration()
+        self.assertEqual(approved["rows"][0]["rowId"],initial["rows"][0]["rowId"])
+        self.assertNotEqual(approved["apurationRevisionId"],initial["apurationRevisionId"])
+        self.assertEqual([e["action"] for e in approved["equivalenceHistory"]],["approve"])
+        self.assertEqual(approved["points"],self.player.get("/api/ranking").json()["ranking"][0]["pts"])
+        # An unrelated lock changes the game revision but not the actual apuration.
+        self.assertEqual(self.change("lock",distinct).status_code,200)
+        unrelated=apuration()
+        self.assertNotEqual(unrelated["revision"],approved["revision"])
+        self.assertEqual(unrelated["apurationRevisionId"],approved["apurationRevisionId"])
+        self.assertEqual(unrelated["rows"][0]["apurationRevisionId"],approved["rows"][0]["apurationRevisionId"])
+        with TestClient(m.app) as other:
+            registered=other.post("/api/register",json={"nick":"Outro participante",
+                "password":"test-password-other","invite":"test-invite","ageConfirmed":True})
+            self.assertEqual(registered.status_code,200,registered.text)
+            own=other.get("/api/own").json()
+            bet={"rows":[self.row("Justiça e Segurança Pública")],"total":2,"extras":{}}
+            # Use an unrelated, unlocked reference by removing only its temporary lock.
+            self.assertEqual(self.change("unlock",distinct).status_code,200)
+            # Extras were locked on publication; use the isolated synthetic fixture
+            # to represent a definitive legacy bet already recorded before publication.
+            import json
+            with m.connect() as c:
+                c.execute("UPDATE users SET bet=? WHERE nick=?", (json.dumps(bet),"Outro participante"))
+            observed=apuration(other)
+            self.assertEqual(observed["equivalenceHistory"],[])
+            self.assertNotEqual(observed["rows"][0]["rowId"],approved["rows"][0]["rowId"])
+            self.assertNotIn(variant,json.dumps(observed,ensure_ascii=False))
+        decide(False)
+        revoked=apuration()
+        self.assertEqual(revoked["rows"][0]["rowId"],initial["rows"][0]["rowId"])
+        self.assertEqual([e["action"] for e in revoked["equivalenceHistory"]],["approve","revoke"])
+        events=self.admin.get("/api/ministry-review-history").json()
+        self.assertEqual(revoked["equivalenceHistory"],
+            [{k:e[k] for k in ("at","action","name","official")} for e in events])
+        self.assertEqual(self.player.get("/api/own").json()["state"]["bet"],original)
+        self.assertIn(m.norm(variant),self.admin.get("/api/state").json()["state"]["lockedPastas"])
+        # Reopen the client session against the same persistent synthetic database.
+        with TestClient(m.app) as reopened:
+            self.assertEqual(reopened.post("/api/login",json={"nick":"Participante",
+                "password":"test-password-participant"}).status_code,200)
+            self.assertEqual(apuration(reopened)["apurationRevisionId"],revoked["apurationRevisionId"])
+            self.assertEqual(apuration(reopened)["rows"][0]["rowId"],revoked["rows"][0]["rowId"])
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
