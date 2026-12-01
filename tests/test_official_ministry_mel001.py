@@ -237,6 +237,11 @@ class OfficialMinistryTests(unittest.TestCase):
                     candidate=self.row('Saúde',action=action,origin='Justiça')
                     request=self.submit_rows(player,[original,candidate])
                     self.assertEqual(request.status_code,409,request.text)
+                    # An unreviewed alternate spelling of the locked origin
+                    # must also be rejected even for a recognised new ministry.
+                    disguised={**candidate,'origin':'Ministerio da Justica'}
+                    disguised_response=self.submit_rows(player,[original,disguised])
+                    self.assertEqual(disguised_response.status_code,409,disguised_response.text)
             self.assertEqual(player.get('/api/own').json()['state']['bet']['rows'],[original])
         finally:player.close()
 
