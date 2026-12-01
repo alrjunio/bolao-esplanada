@@ -235,6 +235,14 @@ def _ministry_pair_forbidden(a,b):
     return bool(left and right and left!=right)
 
 
+def _ratified_unpublished_variant(g,target,alias):
+    """Only the ratified principal may absorb its unpublished variant."""
+    group=_ratified_ministry_group(target)
+    published={norm(r.get('n')) for r in g.get('published',[])}
+    return bool(group and target==group and alias=='ministerio da '+group
+                and alias not in published)
+
+
 def _approved_ministry_aliases(row):
     return {norm(x) for x in row.get('ministryAliases',[]) if norm(x)
             and not _ministry_pair_forbidden(row.get('n'),x)}
@@ -464,6 +472,9 @@ def publish(body:dict):
             idx=body.get('index');rows=g.get('official',[])
             if not isinstance(idx,int) or not 0<=idx<len(rows): raise HTTPException(422,'Registro inválido')
             r=rows[idx].copy();validate_bet({'rows':[r]})
+            key=norm(r.get('n'))
+            if any(key in _approved_ministry_aliases(x) and norm(x.get('n'))!=key for x in g.get('published',[])+g.get('official',[])+_catalog_rows(g)):
+                raise HTTPException(409,'Denominação vinculada a outra referência; revogue a equivalência antes de publicar separadamente')
             if not norm(r.get('n')) or not r.get('source','').strip() or not (r.get('structureConfirmed') or any(r.get(k) for k in ('person','party','status'))): raise HTTPException(422,'Informe fonte e pelo menos um campo confirmado')
             approved_ministry_aliases=_approved_ministry_aliases(r)|set().union(*(_approved_ministry_aliases(x) for x in _catalog_rows(g) if norm(x.get('n'))==norm(r.get('n'))))
             r['ministryAliases']=sorted(approved_ministry_aliases)
@@ -631,7 +642,7 @@ def ministry_candidates(c, g):
             if key==target: continue
             if _ministry_pair_forbidden(target,key): continue
             # Distinct official results cannot be collapsed into one.
-            if key in {norm(r.get('n')) for r in g.get('official',[])+g.get('published',[])} and key not in aliases and key not in rejected:
+            if key in {norm(r.get('n')) for r in g.get('official',[])+g.get('published',[])} and key not in aliases and key not in rejected and not _ratified_unpublished_variant(g,target,key):
                 continue
             ratio=SequenceMatcher(None,target,key).ratio()
             last=next((e for e in reversed(events) if norm(e.get('name'))==key),None)
@@ -711,8 +722,9 @@ def review_ministry(body:dict):
             raise HTTPException(422,'A denominação principal não pode ser vinculada a si mesma')
         if approve and _ministry_pair_forbidden(official,alias):
             raise HTTPException(409,'GER-111-A: Segurança Pública e Justiça e Segurança Pública são pastas distintas')
-        same_ratified_group=bool(_ratified_ministry_group(official) and
-                                 _ratified_ministry_group(official)==_ratified_ministry_group(alias))
+        same_ratified_group=_ratified_unpublished_variant(g,official,alias)
+        if approve and _ratified_ministry_group(official) and _ratified_ministry_group(official)==_ratified_ministry_group(alias) and not same_ratified_group:
+            raise HTTPException(409,'Vincule somente a variante não publicada à referência principal ratificada')
         # Accept aliases only if an active registered participant used the denomination.
         existing={norm(r.get('n')) for (raw,) in c.execute(
             "SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"
@@ -724,13 +736,13 @@ def review_ministry(body:dict):
         if alias not in existing and not proposal and not prior_decision and alias not in _ministry_known_names(g):
             raise HTTPException(422,'Denominação não encontrada em palpites ou solicitações')
         if alias!=official:
-            if approve and alias in {norm(x) for x in g.get('ministryApprovedDistinct',[])}:
+            if approve and not same_ratified_group and alias in {norm(x) for x in g.get('ministryApprovedDistinct',[])}:
                 raise HTTPException(409,'Pasta já aprovada como distinta; decisões conflitantes não permitidas')
             if approve and not same_ratified_group and alias in {norm(x) for x in g.get('reference',[])}:
                 raise HTTPException(409,'Denominação pertence à estrutura ministerial de referência')
             # One participant denomination cannot count toward two distinct ministries.
             collision=[r.get('n') for r in g.get('official',[])+g.get('published',[])+_catalog_rows(g)
-                       if norm(r.get('n'))!=official and (norm(r.get('n'))==alias
+                       if norm(r.get('n'))!=official and ((norm(r.get('n'))==alias and not same_ratified_group)
                            or alias in {norm(x) for x in r.get('ministryAliases',[])})]
             if collision and (approve or (proposal and proposal.get('status')=='approved-alias')):
                 raise HTTPException(409,'Denominação já vinculada à pasta '+str(collision[0]))
