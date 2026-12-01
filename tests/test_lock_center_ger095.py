@@ -286,6 +286,35 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertEqual(saved.status_code,200,saved.text)
         self.assertEqual(self.admin.get("/api/ministry-review-history").json(),history)
 
+
+    def test_inf040_explicit_low_similarity_proposal_and_decision_lifecycle(self):
+        current=self.admin.get("/api/state").json()
+        official={**self.row("Justiça"),"source":"Fonte sintética","structureConfirmed":True}
+        self.assertEqual(self.admin.put("/api/state",json={
+            "revision":current["revision"],"state":{**current["state"],"official":[official]}}).status_code,200)
+        name="XYZ"
+        self.assertEqual(self.player.post("/api/ministry-proposals",json={"name":name}).status_code,200)
+        def record():
+            return next(r for r in self.admin.get("/api/ministry-review").json()
+                        if m.norm(r["name"])==m.norm(name) and m.norm(r["official"])==m.norm("Justiça"))
+        first=record()
+        self.assertTrue(first["explicitProposal"])
+        self.assertLess(first["similarity"],60)
+        self.assertEqual(first["count"],0)
+        self.assertEqual(first["status"],"pending")
+        def decide(approve):
+            return self.admin.post("/api/ministry-review",json={
+                "revision":self.admin.get("/api/state").json()["revision"],
+                "official":"Justiça","name":name,"approve":approve})
+        for approve,status in [(False,"rejected"),(True,"approved"),(False,"revoked"),(True,"approved")]:
+            response=decide(approve)
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(record()["status"],status)
+            history=self.admin.get("/api/ministry-review-history").json()
+            self.assertEqual(decide(approve).status_code,409)
+            self.assertEqual(self.admin.get("/api/ministry-review-history").json(),history)
+        self.assertEqual([e["action"] for e in history],["reject","approve","revoke","approve"])
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
