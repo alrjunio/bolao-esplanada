@@ -118,6 +118,62 @@ class ConsolidatedLockCenter(unittest.TestCase):
         proposal=self.player.post("/api/ministry-proposals",json={"name":"Nova Pasta"})
         self.assertEqual(proposal.status_code,200,proposal.text)
 
+    def test_effective_indicators_include_permanent_and_temporary_under_full_lock(self):
+        state=self.admin.get("/api/state").json()
+        protected={**self.row("Justiça"),"source":"Fonte sintética",
+                   "structureConfirmed":True}
+        saved=self.admin.put("/api/state",json={
+            "revision":state["revision"],
+            "state":{**state["state"],"official":[protected]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        publish=self.admin.post("/api/publish",json={
+            "revision":saved.json()["revision"],"index":0})
+        self.assertEqual(publish.status_code,200,publish.text)
+        self.assertEqual(self.change("lock","Saúde").status_code,200)
+        before=self.center()
+        self.assertEqual(before["definitiveBlocked"],1)
+        self.assertEqual(before["temporaryBlocked"],1)
+        self.assertEqual(before["individualBlocked"],2)
+        self.assertEqual(self.change("lock_all").status_code,200)
+        during=self.center()
+        self.assertEqual(during["open"],0)
+        self.assertEqual(during["blocked"],len(during["ministries"]))
+        self.assertEqual(during["definitiveBlocked"],1)
+        self.assertEqual(during["temporaryBlocked"],1)
+        self.assertEqual(self.change("unlock_all").status_code,200)
+        after=self.center()
+        self.assertEqual(after["individualBlocked"],2)
+        self.assertEqual(after["open"],0)
+        self.assertEqual(self.change("unlock","Justiça").status_code,409)
+
+    def test_structure_lock_prevents_administrative_alias_approval(self):
+        current=self.admin.get("/api/state").json()
+        official={**self.row("Justiça"),"source":"Fonte sintética",
+                  "structureConfirmed":True}
+        self.assertEqual(self.admin.put("/api/state",json={
+            "revision":current["revision"],
+            "state":{**current["state"],"official":[official]}}).status_code,200)
+        request=self.player.post("/api/ministry-proposals",json={
+            "name":"Secretaria Nacional de Justiça"})
+        self.assertEqual(request.status_code,200,request.text)
+        self.assertEqual(self.change("lock_structure").status_code,200)
+        rev=self.admin.get("/api/state").json()["revision"]
+        denied=self.admin.post("/api/ministry-review",json={
+            "revision":rev,"official":"Justiça",
+            "name":"Secretaria Nacional de Justiça","approve":True})
+        self.assertEqual(denied.status_code,409,denied.text)
+        distinct=self.admin.post("/api/ministry-proposal-review",json={
+            "revision":rev,"name":"Secretaria Nacional de Justiça",
+            "decision":"distinct"})
+        self.assertEqual(distinct.status_code,409,distinct.text)
+        self.assertEqual(self.admin.get("/api/state").json()["revision"],rev)
+        self.assertEqual(self.change("unlock_structure").status_code,200)
+        allowed=self.admin.post("/api/ministry-review",json={
+            "revision":self.admin.get("/api/state").json()["revision"],
+            "official":"Justiça","name":"Secretaria Nacional de Justiça",
+            "approve":True})
+        self.assertEqual(allowed.status_code,200,allowed.text)
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
