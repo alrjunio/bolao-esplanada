@@ -214,6 +214,11 @@ def _catalog_rows(g):
     return g.get('ministryReferenceCatalog',[])
 
 
+def _reference_id(name):
+    # Deterministic, stable across process restarts and spelling variants.
+    return 'ref-'+hashlib.sha256(norm(name).encode('utf-8')).hexdigest()
+
+
 def _catalog_targets(g):
     """Administrative targets, not official results."""
     rows={norm(n):{'n':n} for n in g.get('reference',[]) if norm(n)}
@@ -228,7 +233,7 @@ def _catalog_targets(g):
         rows[key]={**row,
                    'ministryAliases':sorted(set(previous.get('ministryAliases',[])+row.get('ministryAliases',[]))),
                    'ministryRejected':sorted(set(previous.get('ministryRejected',[])+row.get('ministryRejected',[])))}
-    return list(rows.values())
+    return [{**row,'referenceId':_reference_id(row.get('n'))} for row in rows.values()]
 
 
 def _catalog_guard(g):
@@ -484,7 +489,8 @@ def propose_ministry(body:dict,uid=Depends(session)):
 def ministry_reference_catalog():
     with connect() as c:
         _,g=game(c)
-        return _catalog_rows(g or {})
+        return [{'id':row['referenceId'],'name':row['n'],
+                 'aliases':row.get('ministryAliases',[])} for row in _catalog_targets(g or {})]
 
 
 @app.get('/api/ministry-proposals',dependencies=[Depends(admin)])
@@ -497,7 +503,7 @@ def pending_ministry_proposals():
         output=[]
         for item in g.get('ministryProposals',[]):
             name=norm(item.get('name'))
-            matches=sorted((dict(official=x.get('n',''),
+            matches=sorted((dict(official=x.get('n',''),referenceId=x['referenceId'],
                                  similarity=round(100*SequenceMatcher(None,name,norm(x.get('n'))).ratio()))
                             for x in candidates),key=lambda x:-x['similarity'])
             output.append({**item,'revision':revision,'suggestions':matches})
@@ -539,7 +545,7 @@ def decide_ministry_proposal(body:dict):
                 raise HTTPException(409,'Denominação principal já possui outra proposta')
             _catalog_no_retroactive_bet(c,g,key)
             aliases=[] if primary==key else [key]
-            g.setdefault('ministryReferenceCatalog',[]).append({'n':principal,'ministryAliases':aliases,'ministryRejected':[]})
+            g.setdefault('ministryReferenceCatalog',[]).append({'n':principal,'referenceId':_reference_id(principal),'ministryAliases':aliases,'ministryRejected':[]})
             approved.add(primary)
             proposal['referenceName']=principal
             proposal['status']='approved-distinct' if primary==key else 'approved-alias'
@@ -601,7 +607,7 @@ def ministry_candidates(c, g):
             status=('approved' if key in aliases else
                     'revoked' if last and last.get('action')=='revoke' else
                     'rejected' if key in rejected else 'pending')
-            result.append(dict(official=o.get('n',''),name=data['name'],
+            result.append(dict(official=o.get('n',''),referenceId=o['referenceId'],name=data['name'],
                                count=data['count'],similarity=round(100*ratio),
                                explicitProposal=key in proposal_names,
                                approved=key in aliases,rejected=key in rejected,
@@ -634,9 +640,23 @@ def review_ministry(body:dict):
             raise HTTPException(409,'Apuração finalizada ou ainda não configurada')
         if g.get('temporaryStructureLock'):
             raise HTTPException(409,'Estrutura ministerial bloqueada: não é possível alterar equivalências')
+        if g.get('temporaryFullLock') or g.get('locked'):
+            raise HTTPException(409,'Competição bloqueada: não é possível alterar equivalências')
         if body.get('revision')!=revision:
             raise HTTPException(409,'A lista de ministérios mudou. Atualize a revisão.')
-        official=norm(body.get('official'))
+        reference_id=body.get('referenceId')
+        registered=_catalog_targets(g)
+        if reference_id is not None:
+            target=next((r for r in registered if r['referenceId']==reference_id),None)
+            if not target or (body.get('official') is not None and norm(body['official'])!=norm(target['n'])):
+                raise HTTPException(422,'Referência ministerial inválida ou inexistente')
+            official=norm(target['n'])
+        else:
+            # Compatibility for existing API tests and older official-result clients.
+            # New administrative catalog operations require the stable ID.
+            official=norm(body.get('official'))
+            if not any(norm(r.get('n'))==official for r in g.get('official',[])+g.get('published',[])):
+                raise HTTPException(422,'Selecione uma referência ministerial válida pelo identificador')
         alias=norm(body.get('name'))
         approve=body.get('approve')
         if not official or not alias or type(approve) is not bool:
@@ -650,7 +670,7 @@ def review_ministry(body:dict):
             if not catalog_targets:
                 principal=next((row.get('n') for row in _catalog_targets(g) if norm(row.get('n'))==official),None)
                 if not principal: raise HTTPException(404,'Referência ministerial não encontrada')
-                row={'n':principal,'ministryAliases':[],'ministryRejected':[]}
+                row={'n':principal,'referenceId':_reference_id(principal),'ministryAliases':[],'ministryRejected':[]}
                 g.setdefault('ministryReferenceCatalog',[]).append(row)
                 targets=[row]
             if approve and ({official,alias}&_ministry_locked_names(g)):
