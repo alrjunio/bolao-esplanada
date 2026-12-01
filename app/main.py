@@ -162,8 +162,8 @@ def write(update:Update):
         if old and old.get('final'):
             raise HTTPException(409,'Apuração finalizada')
         if old and old.get('locked') and not state.get('locked'): raise HTTPException(409,'Rodada encerrada não pode ser reaberta')
-        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory','ministryProposals','ministryApprovedDistinct','temporaryLockedPastas','temporaryFullLock','temporaryStructureLock'):
-            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory','ministryProposals','ministryApprovedDistinct','temporaryLockedPastas') else False if k in ('extrasLocked','temporaryFullLock','temporaryStructureLock') else {})
+        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory','ministryProposals','ministryApprovedDistinct','ministryReviewHistory','temporaryLockedPastas','temporaryFullLock','temporaryStructureLock'):
+            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory','ministryProposals','ministryApprovedDistinct','ministryReviewHistory','temporaryLockedPastas') else False if k in ('extrasLocked','temporaryFullLock','temporaryStructureLock') else {})
         if state.get('final') and not (old or {}).get('final'):
             validate_final(state); state['locked']=True; state['extrasLocked']=True
         # Participant bets are never overwritten by the administrative snapshot.
@@ -508,13 +508,27 @@ def ministry_candidates(c, g):
     for o in official:
         target=norm(o.get('n'))
         aliases={norm(x) for x in o.get('ministryAliases',[])}
+        rejected={norm(x) for x in o.get('ministryRejected',[])}
+        events=[e for e in g.get('ministryReviewHistory',[]) if norm(e.get('official'))==target]
         for key,data in suggestions.items():
             ratio=SequenceMatcher(None,target,key).ratio()
+            last=next((e for e in reversed(events) if norm(e.get('name'))==key),None)
+            status=('approved' if key in aliases else
+                    'revoked' if last and last.get('action')=='revoke' else
+                    'rejected' if key in rejected else 'pending')
             result.append(dict(official=o.get('n',''),name=data['name'],
                                count=data['count'],similarity=round(100*ratio),
-                               approved=key in aliases,rejected=key in {norm(x) for x in o.get('ministryRejected',[])},
+                               approved=key in aliases,rejected=key in rejected,
+                               status=status,decidedAt=last.get('at') if last else None,
                                published=bool(o.get('publishedKey') or o in g.get('published',[]))))
     return sorted(result,key=lambda item:(-item['similarity'],item['official'],item['name']))
+
+
+@app.get('/api/ministry-review-history',dependencies=[Depends(admin)])
+def ministry_review_history():
+    with connect() as c:
+        _,g=game(c)
+        return (g or {}).get('ministryReviewHistory',[])
 
 
 @app.get('/api/ministry-review',dependencies=[Depends(admin)])
@@ -549,8 +563,10 @@ def review_ministry(body:dict):
         ) for r in json.loads(raw).get('rows',[])}
         proposals=g.get('ministryProposals',[])
         proposal=next((p for p in proposals if norm(p.get('name'))==alias),None)
-        if alias not in existing and not (proposal and proposal.get('status')=='pending'):
-            raise HTTPException(422,'Denominação não encontrada em palpites ou solicitações pendentes')
+        prior_decision=any(alias in {norm(x) for x in r.get('ministryAliases',[])+r.get('ministryRejected',[])}
+                           for r in targets)
+        if alias not in existing and not proposal and not prior_decision:
+            raise HTTPException(422,'Denominação não encontrada em palpites ou solicitações')
         if alias!=official:
             if approve and alias in {norm(x) for x in g.get('ministryApprovedDistinct',[])}:
                 raise HTTPException(409,'Pasta já aprovada como distinta; decisões conflitantes não permitidas')
@@ -563,6 +579,10 @@ def review_ministry(body:dict):
             if approve and collision:
                 raise HTTPException(409,'Denominação já vinculada à pasta '+str(collision[0]))
         published=any(norm(r.get('n'))==official for r in g.get('published',[]))
+        was_approved=any(alias in {norm(x) for x in r.get('ministryAliases',[])} for r in targets)
+        if was_approved==approve:
+            raise HTTPException(409,'Esta equivalência já possui a decisão solicitada')
+        action='approve' if approve else 'revoke' if was_approved else 'reject'
         for r in targets:
             existing_aliases={norm(x) for x in r.get('ministryAliases',[]) if norm(x)}
             rejected={norm(x) for x in r.get('ministryRejected',[]) if norm(x)}
@@ -580,7 +600,12 @@ def review_ministry(body:dict):
             g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
         if proposal:
             proposal['status']='approved-alias' if approve else 'rejected'
-        audit(c,'ministry_review',{'official':official,'alias':alias,'approve':approve})
+        # Append-only decision audit. Legacy decisions without historical
+        # timestamps remain current decisions; never invent past events.
+        g.setdefault('ministryReviewHistory',[]).append({
+            'official':official,'name':alias,'action':action,
+            'at':int(time.time()),'actor':'admin'})
+        audit(c,'ministry_review',{'official':official,'alias':alias,'approve':approve,'action':action})
         c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
                   (revision+1,json.dumps(g,ensure_ascii=False)))
     return {'revision':revision+1,'ok':True}
