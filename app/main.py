@@ -162,8 +162,8 @@ def write(update:Update):
         if old and old.get('final'):
             raise HTTPException(409,'Apuração finalizada')
         if old and old.get('locked') and not state.get('locked'): raise HTTPException(409,'Rodada encerrada não pode ser reaberta')
-        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory','ministryProposals','ministryApprovedDistinct','ministryReviewHistory','temporaryLockedPastas','temporaryFullLock','temporaryStructureLock'):
-            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory','ministryProposals','ministryApprovedDistinct','ministryReviewHistory','temporaryLockedPastas') else False if k in ('extrasLocked','temporaryFullLock','temporaryStructureLock') else {})
+        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory','ministryProposals','ministryApprovedDistinct','ministryReviewHistory','ministryReferenceCatalog','temporaryLockedPastas','temporaryFullLock','temporaryStructureLock'):
+            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory','ministryProposals','ministryApprovedDistinct','ministryReviewHistory','ministryReferenceCatalog','temporaryLockedPastas') else False if k in ('extrasLocked','temporaryFullLock','temporaryStructureLock') else {})
         if state.get('final') and not (old or {}).get('final'):
             validate_final(state); state['locked']=True; state['extrasLocked']=True
         # Participant bets are never overwritten by the administrative snapshot.
@@ -184,7 +184,9 @@ def own(uid=Depends(session)):
         # never registered a guess for that ministry. Do not write synthetic bets.
         display_names={norm(x):x for x in g.get('reference',[]) if isinstance(x,str) and norm(x)}
         display_names.update(official_names)
-        for row in g.get('published',[])+g.get('official',[]):
+        for row in _catalog_rows(g):
+            display_names.setdefault(norm(row.get('n')),row.get('n'))
+        for row in g.get('published',[])+g.get('official',[])+_catalog_rows(g):
             for name in row.get('ministryAliases',[]):
                 if norm(name): display_names.setdefault(norm(name),name)
         for key in locked_names: display_names.setdefault(key,key)
@@ -208,11 +210,47 @@ def own(uid=Depends(session)):
                  'bet':json.loads(bet) if bet else None,
                  'initialized':bool(g.get('reference'))}}
 
+def _catalog_rows(g):
+    return g.get('ministryReferenceCatalog',[])
+
+
+def _catalog_targets(g):
+    """Administrative targets, not official results."""
+    rows={norm(n):{'n':n} for n in g.get('reference',[]) if norm(n)}
+    for row in _catalog_rows(g):
+        rows[norm(row.get('n'))]=row
+    for row in g.get('official',[])+g.get('published',[]):
+        key=norm(row.get('n'))
+        previous=rows.get(key,{})
+        rows[key]={**row,
+                   'ministryAliases':sorted(set(previous.get('ministryAliases',[])+row.get('ministryAliases',[]))),
+                   'ministryRejected':sorted(set(previous.get('ministryRejected',[])+row.get('ministryRejected',[])))}
+    return list(rows.values())
+
+
+def _catalog_guard(g):
+    if g.get('temporaryStructureLock'):
+        raise HTTPException(409,'Estrutura ministerial bloqueada: operação de referência não permitida')
+    if g.get('locked') or g.get('final') or g.get('temporaryFullLock'):
+        raise HTTPException(409,'Competição bloqueada: operação de referência não permitida')
+
+
+def _catalog_no_retroactive_bet(c,g,key):
+    # Changing a pending proposal status would change the existing scoring
+    # view for a legacy bet using that name. Refuse rather than rewrite it.
+    if not any(norm(p.get('name'))==key and p.get('status')=='pending'
+               for p in g.get('ministryProposals',[])):
+        return
+    for (raw,) in c.execute("SELECT bet FROM users WHERE bet IS NOT NULL"):
+        if any(norm(r.get('n'))==key for r in json.loads(raw).get('rows',[])):
+            raise HTTPException(409,'Denominação presente em palpite anterior; criação ou vínculo administrativo não pode alterar a apuração')
+
+
 def _ministry_known_names(g):
     """Names that may be used in newly submitted guesses; never infer aliases."""
     names={norm(x) for x in g.get('reference',[]) if norm(x)}
     names|={norm(x) for x in g.get('ministryApprovedDistinct',[]) if norm(x)}
-    for official in g.get('official',[])+g.get('published',[]):
+    for official in g.get('official',[])+g.get('published',[])+_catalog_rows(g):
         names.add(norm(official.get('n')))
         names.update(norm(x) for x in official.get('ministryAliases',[]) if norm(x))
     return names
@@ -224,13 +262,15 @@ def _ministry_locked_names(g):
     for official in g.get('published',[]):
         frozen.add(norm(official.get('n')))
         frozen.update(norm(x) for x in official.get('ministryAliases',[]) if norm(x))
-    # An explicit pre-publication lock also covers every approved alternative
-    # name, even when no result has yet been published.
-    for official in g.get('official',[])+g.get('published',[]):
-        names={norm(official.get('n'))}|{norm(x) for x in official.get('ministryAliases',[]) if norm(x)}
-        if names & frozen:
-            frozen.update(names)
-    return frozen
+    # Resolve lock closure across catalog and official aliases, including
+    # a later publication of a catalog reference.
+    clusters=[{norm(o.get('n'))}|{norm(x) for x in o.get('ministryAliases',[]) if norm(x)}
+              for o in g.get('official',[])+g.get('published',[])+_catalog_rows(g)]
+    while True:
+        before=len(frozen)
+        for names in clusters:
+            if names & frozen: frozen.update(names)
+        if len(frozen)==before: return frozen
 
 
 def _ministry_row_protected(row, locked):
@@ -440,17 +480,17 @@ def propose_ministry(body:dict,uid=Depends(session)):
 @app.get('/api/ministry-proposals',dependencies=[Depends(admin)])
 def pending_ministry_proposals():
     with connect() as c:
-        _,g=game(c)
+        revision,g=game(c)
         g=g or {}
         from difflib import SequenceMatcher
-        candidates=g.get('official',[])+g.get('published',[])
+        candidates=_catalog_targets(g)
         output=[]
         for item in g.get('ministryProposals',[]):
             name=norm(item.get('name'))
             matches=sorted((dict(official=x.get('n',''),
                                  similarity=round(100*SequenceMatcher(None,name,norm(x.get('n'))).ratio()))
                             for x in candidates),key=lambda x:-x['similarity'])
-            output.append({**item,'suggestions':matches[:5]})
+            output.append({**item,'revision':revision,'suggestions':matches})
         return output
 
 
@@ -459,7 +499,7 @@ def decide_ministry_proposal(body:dict):
     """Approve truly distinct names or reject them. Similarity never decides."""
     name=body.get('name','')
     decision=body.get('decision')
-    if not isinstance(name,str) or not norm(name) or decision not in ('distinct','reject'):
+    if not isinstance(name,str) or not norm(name) or decision not in ('distinct','reject','create-reference'):
         raise HTTPException(422,'Informe denominação e decisão administrativa')
     key=norm(name)
     with connect() as c:
@@ -476,11 +516,32 @@ def decide_ministry_proposal(body:dict):
         if not proposal or proposal.get('status')!='pending':
             raise HTTPException(404,'Solicitação pendente não encontrada')
         approved={norm(x) for x in g.get('ministryApprovedDistinct',[])}
+        if decision=='create-reference':
+            _catalog_guard(g)
+            principal=body.get('referenceName','')
+            if not isinstance(principal,str) or not 1<=len(principal.strip())<=300 or not norm(principal):
+                raise HTTPException(422,'Informe a denominação principal da referência')
+            principal=principal.strip(); primary=norm(principal)
+            forbidden=_ministry_known_names(g)|_ministry_locked_names(g)
+            if key in forbidden or primary in forbidden:
+                raise HTTPException(409,'Denominação ou referência já reconhecida ou bloqueada')
+            if any(norm(p.get('name'))==primary and p is not proposal for p in proposals):
+                raise HTTPException(409,'Denominação principal já possui outra proposta')
+            _catalog_no_retroactive_bet(c,g,key)
+            aliases=[] if primary==key else [key]
+            g.setdefault('ministryReferenceCatalog',[]).append({'n':principal,'ministryAliases':aliases,'ministryRejected':[]})
+            approved.add(primary)
+            proposal['referenceName']=principal
+            proposal['status']='approved-distinct' if primary==key else 'approved-alias'
+            if aliases:
+                g.setdefault('ministryReviewHistory',[]).append({'official':primary,'name':key,'action':'approve','at':int(time.time()),'actor':'admin'})
+            audit(c,'ministry_reference_create',{'name':key,'reference':principal,'actor':'admin'})
         if decision=='distinct':
             if key in _ministry_known_names(g) or key in _ministry_locked_names(g):
                 raise HTTPException(409,'Denominação já vinculada ou bloqueada; não pode ser aprovada como distinta')
             approved.add(key)
-        proposal['status']='approved-distinct' if decision=='distinct' else 'rejected'
+        if decision!='create-reference':
+            proposal['status']='approved-distinct' if decision=='distinct' else 'rejected'
         g['ministryApprovedDistinct']=sorted(approved)
         audit(c,'ministry_proposal_review',{'name':key,'decision':decision})
         c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
@@ -491,9 +552,7 @@ def decide_ministry_proposal(body:dict):
 def ministry_candidates(c, g):
     """Suggested names only. Never infer or grant aliases automatically."""
     from difflib import SequenceMatcher
-    official_by_name={}
-    for row in g.get('official',[])+g.get('published',[]):
-        official_by_name[norm(row.get('n'))]=row  # Prefer published decisions.
+    official_by_name={norm(row.get('n')):row for row in _catalog_targets(g)}
     official=list(official_by_name.values())
     known=set(official_by_name)
     suggestions={}
@@ -536,7 +595,7 @@ def ministry_candidates(c, g):
                                explicitProposal=key in proposal_names,
                                approved=key in aliases,rejected=key in rejected,
                                status=status,decidedAt=last.get('at') if last else None,
-                               published=bool(o.get('publishedKey') or o in g.get('published',[]))))
+                               published=any(norm(row.get('n'))==target for row in g.get('published',[]))))
     return sorted(result,key=lambda item:(-item['similarity'],item['official'],item['name']))
 
 
@@ -550,8 +609,8 @@ def ministry_review_history():
 @app.get('/api/ministry-review',dependencies=[Depends(admin)])
 def ministry_review():
     with connect() as c:
-        _,g=game(c)
-        return ministry_candidates(c,g or {})
+        revision,g=game(c)
+        return [{**item,'revision':revision} for item in ministry_candidates(c,g or {})]
 
 
 @app.post('/api/ministry-review',dependencies=[Depends(admin)])
@@ -571,8 +630,23 @@ def review_ministry(body:dict):
         approve=body.get('approve')
         if not official or not alias or type(approve) is not bool:
             raise HTTPException(422,'Informe pasta oficial, denominação e decisão')
-        targets=[r for r in g.get('official',[])+g.get('published',[]) if norm(r.get('n'))==official]
-        if not targets: raise HTTPException(404,'Pasta oficial não encontrada')
+        official_targets=[r for r in g.get('official',[])+g.get('published',[]) if norm(r.get('n'))==official]
+        catalog_targets=[r for r in _catalog_rows(g) if norm(r.get('n'))==official]
+        targets=official_targets+catalog_targets
+        catalog_only=not official_targets
+        if catalog_only:
+            _catalog_guard(g)
+            if not catalog_targets:
+                principal=next((n for n in g.get('reference',[]) if norm(n)==official),None)
+                if not principal: raise HTTPException(404,'Referência ministerial não encontrada')
+                row={'n':principal,'ministryAliases':[],'ministryRejected':[]}
+                g.setdefault('ministryReferenceCatalog',[]).append(row)
+                targets=[row]
+            if approve and ({official,alias}&_ministry_locked_names(g)):
+                raise HTTPException(409,'Referência ou denominação bloqueada: vínculo administrativo indisponível')
+            _catalog_no_retroactive_bet(c,g,alias)
+        if alias==official:
+            raise HTTPException(422,'A denominação principal não pode ser vinculada a si mesma')
         # Accept aliases only if an active registered participant used the denomination.
         existing={norm(r.get('n')) for (raw,) in c.execute(
             "SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"
@@ -589,7 +663,7 @@ def review_ministry(body:dict):
             if approve and alias in {norm(x) for x in g.get('reference',[])}:
                 raise HTTPException(409,'Denominação pertence à estrutura ministerial de referência')
             # One participant denomination cannot count toward two distinct ministries.
-            collision=[r.get('n') for r in g.get('official',[])+g.get('published',[])
+            collision=[r.get('n') for r in g.get('official',[])+g.get('published',[])+_catalog_rows(g)
                        if norm(r.get('n'))!=official and (norm(r.get('n'))==alias
                            or alias in {norm(x) for x in r.get('ministryAliases',[])})]
             if approve and collision:
@@ -615,8 +689,14 @@ def review_ministry(body:dict):
         # immutable for participants. Revocation never reopens published locks.
         if approve and published:
             g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
+        # A catalog alias may have become definitively protected after the
+        # reference was published or permanently locked. Never reopen it.
+        if action=='revoke' and (published or official in {norm(n) for n in g.get('lockedPastas',[])}):
+            g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
         if proposal:
             proposal['status']='approved-alias' if approve else 'rejected'
+            if approve: proposal['referenceName']=next(r.get('n') for r in targets)
+            else: proposal.pop('referenceName',None)
         # Append-only decision audit. Legacy decisions without historical
         # timestamps remain current decisions; never invent past events.
         g.setdefault('ministryReviewHistory',[]).append({
@@ -736,6 +816,7 @@ def _lock_center_rows(c,g):
                           'participantCount':0}
         entries[key]['origins'].add(origin)
     for name in g.get('reference',[]): insert(name,'reference')
+    for row in _catalog_rows(g): insert(row.get('n'),'reference-catalog')
     for item in g.get('official',[]): insert(item.get('n'),'official')
     for item in g.get('published',[]): insert(item.get('n'),'published')
     for n in g.get('lockedPastas',[])+g.get('temporaryLockedPastas',[]):
@@ -750,7 +831,7 @@ def _lock_center_rows(c,g):
                 insert(name,'participant')
                 if norm(name): keys.add(norm(name))
         for key in keys: entries[key]['participantCount']+=1
-    for o in g.get('official',[])+g.get('published',[]):
+    for o in g.get('official',[])+g.get('published',[])+_catalog_rows(g):
         key=norm(o.get('n'))
         for alias in o.get('ministryAliases',[]):
             alias_key=norm(alias)
@@ -764,9 +845,13 @@ def _lock_center_rows(c,g):
         definitive.add(norm(o.get('n')))
         definitive.update(norm(x) for x in o.get('ministryAliases',[]) if norm(x))
     # A legacy lock has no reversible provenance. Do not silently release it.
-    for o in g.get('official',[])+g.get('published',[]):
-        cluster={norm(o.get('n'))}|{norm(x) for x in o.get('ministryAliases',[])}
-        if cluster & definitive: definitive.update(cluster)
+    clusters=[{norm(o.get('n'))}|{norm(x) for x in o.get('ministryAliases',[])}
+              for o in g.get('official',[])+g.get('published',[])+_catalog_rows(g)]
+    while True:
+        before=len(definitive)
+        for cluster in clusters:
+            if cluster & definitive: definitive.update(cluster)
+        if len(definitive)==before: break
     output=[]
     for key,entry in sorted(entries.items()):
         output.append({'name':entry['name'],'key':key,'origins':sorted(entry['origins']),
