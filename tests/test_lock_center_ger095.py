@@ -512,6 +512,55 @@ class ConsolidatedLockCenter(unittest.TestCase):
         self.assertEqual(self.change("lock","Saúde").status_code,200)
         self.assertEqual(self.player.get("/api/collective-quotations").json(),{"ministries":[]})
 
+    def test_exp004_native_trace_and_dev041_projection(self):
+        principal="Segurança Pública"
+        variant="Ministério da Segurança Pública"
+        other="Justiça e Segurança Pública"
+        row=lambda name,person="Geraldo Alckmin": {**self.row(name,person),"party":"PSB"}
+        official={**row(principal),"source":"Fonte sintética","structureConfirmed":True,
+                  "ministryAliases":[m.norm(variant)]}
+        second={**row(other,"Outra pessoa"),"source":"Fonte sintética","structureConfirmed":True}
+        state={"published":[official,second],"total":2,"final":True}
+        bet={"rows":[row(principal),row(variant),row(other)],"total":2,"extras":{}}
+        result=m.individual_apuration(bet,state)
+        expected=m.score(m.canonical_bet_for_scoring(bet,state),state)["pts"]
+        self.assertEqual(result["rawPoints"],expected)
+        self.assertEqual(result["points"],max(0,expected))
+        self.assertEqual(sum(r["points"] for r in result["rows"])+sum(e["points"] for e in result["generalCriteria"]),expected)
+        self.assertEqual(sum(r["status"]=="not-counted" for r in result["rows"]),1)
+        self.assertEqual(next(r for r in result["rows"] if r["original"]["n"]==principal)["points"],20)
+        self.assertTrue(any(e["reason"]=="Titular em outra pasta" for r in result["rows"] for e in r["criteria"]))
+        self.assertEqual(result["generalCriteria"][0]["points"],50)
+        legacy=m.individual_apuration({"rows":[row(variant)],"total":2},state)
+        self.assertEqual(legacy["rows"][0]["canonicalName"],principal)
+        self.assertEqual(legacy["rows"][0]["points"],20)
+        self.assertEqual(legacy["rows"][0]["original"]["n"],variant)
+        wrong=m.individual_apuration({"rows":[{**row(principal,"Desconhecido"),"party":"PT","status":"Mantido","a":"Criar"}],"total":99},state)
+        self.assertLess(wrong["rawPoints"],0)
+        self.assertEqual(wrong["points"],0)
+        self.assertEqual(wrong["floorAdjustment"],-wrong["rawPoints"])
+        created={**official,"a":"Criar"}
+        structural=m.individual_apuration({"rows":[{**row(principal),"a":"Criar"}]},{"published":[created]})
+        self.assertTrue(any(e["criterion"]=="structure" and e["points"]==15 for e in structural["rows"][0]["criteria"]))
+
+    def test_exp004_authenticated_own_bet_and_ranking(self):
+        self.assertEqual(self.admin.get("/api/my-apuration").status_code,403)
+        with TestClient(m.app) as anonymous:
+            self.assertEqual(anonymous.get("/api/my-apuration").status_code,401)
+        self.assertFalse(self.player.get("/api/my-apuration").json()["hasBet"])
+        self.assertEqual(self.save([self.row("Justiça")]).status_code,200)
+        current=self.admin.get("/api/state").json()
+        published={**self.row("Justiça"),"source":"Fonte sintética","structureConfirmed":True}
+        secret={**self.row("Saúde","Titular não publicado"),"source":"Fonte sintética","structureConfirmed":True}
+        saved=self.admin.put("/api/state",json={"revision":current["revision"],"state":{**current["state"],"official":[published,secret]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(self.admin.post("/api/publish",json={"revision":saved.json()["revision"],"index":0}).status_code,200)
+        result=self.player.get("/api/my-apuration")
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertNotIn("Titular não publicado",result.text)
+        self.assertEqual(result.json()["points"],self.player.get("/api/ranking").json()["ranking"][0]["pts"])
+        self.assertEqual(result.json()["rows"][0]["points"],20)
+
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
         self.assertIn(self.player.post("/api/lock-center",json={
