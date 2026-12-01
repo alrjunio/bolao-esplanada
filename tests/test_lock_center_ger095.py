@@ -1,0 +1,151 @@
+"""GER-095: consolidated lock-center regression using isolated, synthetic SQLite."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from app import main as m
+
+
+class ConsolidatedLockCenter(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.original_db=m.DB
+        m.DB=Path(self.tmp.name)/"lock-center.sqlite3"
+        self.env=patch.dict(os.environ,{
+            "ADMIN_USER":"test-admin","ADMIN_PASSWORD":"test-password-123",
+            "INVITE_CODE":"test-invite","COOKIE_SECURE":"0",
+            "DELETION_LEDGER_REQUIRED":"0","DELETION_LEDGER_PATH":""})
+        self.env.start()
+        self.admin=TestClient(m.app)
+        self.player=TestClient(m.app)
+        r=self.admin.post("/api/login",json={
+            "nick":"test-admin","password":"test-password-123"})
+        self.assertEqual(r.status_code,200,r.text)
+        old=self.admin.get("/api/state").json()
+        r=self.admin.put("/api/state",json={
+            "revision":old["revision"],"state":{
+                "reference":["Justiça","Saúde"],"official":[],
+                "locked":False,"final":False,"total":2,"extras":{}}})
+        self.assertEqual(r.status_code,200,r.text)
+        r=self.player.post("/api/register",json={
+            "nick":"Participante","password":"test-password-participant",
+            "invite":"test-invite","ageConfirmed":True})
+        self.assertEqual(r.status_code,200,r.text)
+
+    def tearDown(self):
+        self.player.close()
+        self.admin.close()
+        self.env.stop()
+        m.DB=self.original_db
+        self.tmp.cleanup()
+
+    def center(self):
+        r=self.admin.get("/api/lock-center")
+        self.assertEqual(r.status_code,200,r.text)
+        return r.json()
+
+    def change(self,action,name=None):
+        params={"revision":self.center()["revision"],
+                "action":action,"confirm":True}
+        if name is not None:params["name"]=name
+        return self.admin.post("/api/lock-center",json=params)
+
+    def row(self,name="Justiça",person="Pessoa"):
+        return {"n":name,"a":"Manter","origin":"","person":person,
+                "party":"PT","status":"Novo titular"}
+
+    def save(self,rows):
+        previous=self.player.get("/api/own").json()
+        bet={"rows":rows,"nick":"Participante","total":2,"extras":{}}
+        return self.player.put("/api/own",json={
+            "revision":previous["revision"],"state":{"draft":bet,"bet":bet}})
+
+    def test_full_lock_indicators_and_partial_locks_survive_unlock(self):
+        self.assertEqual(self.change("lock","Saúde").status_code,200)
+        before=self.center()
+        self.assertEqual(before["open"],1)
+        self.assertEqual(before["blocked"],1)
+        self.assertEqual(before["temporaryBlocked"],1)
+        self.assertEqual(self.change("lock_all").status_code,200)
+        whole=self.center()
+        self.assertEqual(whole["open"],0)
+        self.assertEqual(whole["blocked"],len(whole["ministries"]))
+        self.assertEqual(whole["individualBlocked"],1)
+        self.assertEqual(whole["temporaryBlocked"],1)
+        self.assertEqual(self.save([self.row()]).status_code,409)
+        self.assertEqual(self.change("unlock_all").status_code,200)
+        after=self.center()
+        self.assertEqual(after["open"],1)
+        self.assertEqual(after["blocked"],1)
+        self.assertTrue(next(r for r in after["ministries"] if r["key"]=="saude")["blocked"])
+
+    def test_published_lock_never_becomes_temporary_or_unlockable(self):
+        before=self.admin.get("/api/state").json()
+        official={**self.row(),"source":"Fonte experimental",
+                  "structureConfirmed":True}
+        saved=self.admin.put("/api/state",json={
+            "revision":before["revision"],
+            "state":{**before["state"],"official":[official]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        revision=self.admin.get("/api/state").json()["revision"]
+        pub=self.admin.post("/api/publish",json={"revision":revision,"index":0})
+        self.assertEqual(pub.status_code,200,pub.text)
+        viewed=self.center()
+        item=next(r for r in viewed["ministries"] if r["key"]=="justica")
+        self.assertTrue(item["definitive"])
+        self.assertEqual(self.change("unlock","Justiça").status_code,409)
+        self.assertEqual(self.change("lock_all").status_code,200)
+        self.assertEqual(self.change("unlock_all").status_code,200)
+        self.assertTrue(next(r for r in self.center()["ministries"]
+                             if r["key"]=="justica")["blocked"])
+
+    def test_structure_lock_enforced_for_bets_admin_and_proposals(self):
+        self.assertEqual(self.save([self.row()]).status_code,200)
+        self.assertEqual(self.change("lock_structure").status_code,200)
+        self.assertEqual(self.save([self.row(person="Nome novo")]).status_code,200)
+        changed={**self.row(),"a":"Renomear"}
+        self.assertEqual(self.save([changed]).status_code,409)
+        old=self.admin.get("/api/state").json()
+        attempt=self.admin.put("/api/state",json={
+            "revision":old["revision"],
+            "state":{**old["state"],"reference":["Justiça","Saúde","Nova"]}})
+        self.assertEqual(attempt.status_code,409,attempt.text)
+        proposal=self.player.post("/api/ministry-proposals",json={"name":"Nova Pasta"})
+        self.assertEqual(proposal.status_code,409,proposal.text)
+        self.assertEqual(self.change("unlock_structure").status_code,200)
+        proposal=self.player.post("/api/ministry-proposals",json={"name":"Nova Pasta"})
+        self.assertEqual(proposal.status_code,200,proposal.text)
+
+    def test_revision_confirmation_and_permissions(self):
+        self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
+        self.assertIn(self.player.post("/api/lock-center",json={
+            "action":"lock_all","revision":0,"confirm":True}).status_code,(401,403))
+        rev=self.center()["revision"]
+        self.assertEqual(self.admin.post("/api/lock-center",json={
+            "action":"lock_all","revision":rev,"confirm":False}).status_code,422)
+        self.assertEqual(self.change("lock","Saúde").status_code,200)
+        self.assertEqual(self.admin.post("/api/lock-center",json={
+            "action":"lock_all","revision":rev,"confirm":True}).status_code,409)
+
+    def test_audit_and_state_snapshot_do_not_clear_locks(self):
+        self.assertEqual(self.change("lock","Saúde").status_code,200)
+        self.assertEqual(self.change("lock_structure").status_code,200)
+        before=self.center()
+        op=before["operations"][0]
+        self.assertEqual(op["actor"],"admin")
+        self.assertGreater(op["at"],0)
+        old=self.admin.get("/api/state").json()
+        state={**old["state"],"temporaryLockedPastas":[],
+               "temporaryStructureLock":False,"temporaryFullLock":False}
+        saved=self.admin.put("/api/state",json={
+            "revision":old["revision"],"state":state})
+        self.assertEqual(saved.status_code,200,saved.text)
+        now=self.center()
+        self.assertTrue(now["structureLock"])
+        self.assertEqual(now["temporaryBlocked"],1)
+
+
+if __name__=="__main__":
+    unittest.main()
