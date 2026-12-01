@@ -580,7 +580,8 @@ def review_ministry(body:dict):
                 raise HTTPException(409,'Denominação já vinculada à pasta '+str(collision[0]))
         published=any(norm(r.get('n'))==official for r in g.get('published',[]))
         was_approved=any(alias in {norm(x) for x in r.get('ministryAliases',[])} for r in targets)
-        if was_approved==approve:
+        was_rejected=any(alias in {norm(x) for x in r.get('ministryRejected',[])} for r in targets)
+        if (approve and was_approved) or (not approve and was_rejected and not was_approved):
             raise HTTPException(409,'Esta equivalência já possui a decisão solicitada')
         action='approve' if approve else 'revoke' if was_approved else 'reject'
         for r in targets:
