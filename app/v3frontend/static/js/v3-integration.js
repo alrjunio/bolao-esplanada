@@ -31,6 +31,7 @@ async function api(path,opt){
 }
 const send=(path,payload,method='POST')=>api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
 let role='anonymous',own=null,admin=null,rank=null,radar=null;
+let ministrySimilarityMinimum=60;
 let predictionsBusy=false;
 let predictionAutosaveTimer=null;
 window.__v3AllowScreen=id=>allowed.has(id)&&!(['admin','resultados','bloqueios','editorial'].includes(id)&&role!=='admin')&&!(id==='palpites'&&role==='admin')&&(role!=='anonymous'||['inicio','painel','regras','radar','confirmacoes'].includes(id));
@@ -395,6 +396,7 @@ async function adminRefresh(){
    }
    return;
   }
+  let refreshLockCenter=async()=>{};
   if(by('admin')){
    const active=users.filter(u=>u.status==='active');
    const registered=users.filter(u=>u.registered);
@@ -431,11 +433,18 @@ async function adminRefresh(){
       try{await send('/api/name-review',{...item,approve:!item.approved});await loadReview()}catch(err){statusLine('realReviewMessage',err.message)}
     };
    }catch(err){statusLine('realReviewMessage',err.message)}};
+   let ministryDecisionBusy=false;
+   let ministryReviewRequest=0;
    const loadMinistryReview=async()=>{
+    const request=++ministryReviewRequest;
+    const container=by('realMinistryReview');
     try{
      const [records,history]=await Promise.all([
       api('/api/ministry-review'),api('/api/ministry-review-history')]);
-     const pending=records.filter(r=>(r.status||'pending')==='pending');
+     if(request!==ministryReviewRequest||container!==by('realMinistryReview'))return;
+     const allPending=records.filter(r=>(r.status||'pending')==='pending');
+     const pending=allPending.filter(r=>r.explicitProposal||r.similarity>=ministrySimilarityMinimum)
+      .sort((a,b)=>b.similarity-a.similarity);
      const decided=records.filter(r=>(r.status||'pending')!=='pending');
      const keyOf=(official,name)=>norm(official)+'|'+norm(name);
      const combined=new Map();
@@ -458,6 +467,9 @@ async function adminRefresh(){
      const statusLabel=status=>status==='approved'?'Aprovada':status==='revoked'?'Revogada':
       status==='rejected'?'Rejeitada':'Pendente';
      by('realMinistryReview').innerHTML=
+      '<label>Similaridade mínima das sugestões automáticas (%)<input id="ministrySimilarityMinimum" type="number" min="0" max="100" step="1" value="'+ministrySimilarityMinimum+'"></label>'+
+      '<button type="button" id="applyMinistrySimilarity">Aplicar filtro</button>'+
+      '<p id="ministrySuggestionCount" role="status">'+pending.length+' de '+allPending.length+' sugestões exibidas. Propostas explícitas e histórico não são filtrados.</p>'+
       '<h3>Pendentes de conferência ('+pending.length+')</h3>'+
       (pending.map((item,i)=>'<div class="card"><div class="spread"><div>'+itemTitle(item)+
        '</div><span class="badge">Pendente</span></div>'+
@@ -471,14 +483,21 @@ async function adminRefresh(){
         '<small>Decisão anterior à implantação do histórico; data não disponível.</small>')+
        '<button type="button" data-ministry-review-toggle="'+i+'">Revisar decisão</button>'+
        '<div data-ministry-review-actions="'+i+'" hidden style="display:none"><div class="spread">'+
-       '<button type="button" data-ministry-history-approve="'+i+'">Aprovar</button>'+
-       '<button type="button" data-ministry-history-reject="'+i+'">Rejeitar / revogar</button></div></div></div>').join('')||
+       (item.status==='approved'?'<button type="button" data-ministry-history-reject="'+i+'">Revogar aprovação</button>':
+        '<button type="button" data-ministry-history-approve="'+i+'">Reavaliar e aprovar</button>')+'</div></div></div>').join('')||
        '<p class="muted">Nenhuma decisão registrada.</p>')+
       '<details><summary>Eventos de conferência ('+history.length+')</summary>'+
       history.slice().reverse().map(event=>'<div class="row"><small>'+
        radarTimestamp(event.at)+' · '+esc(event.name)+' → '+esc(event.official)+
        ' · '+statusLabel(event.action==='approve'?'approved':event.action==='revoke'?'revoked':'rejected')+
        '</small></div>').join('')+'</details>';
+     by('applyMinistrySimilarity').onclick=async()=>{
+      const input=by('ministrySimilarityMinimum');
+      const value=input.valueAsNumber;
+      if(!Number.isInteger(value)||value<0||value>100){statusLine('realMinistryReviewMessage','Informe um percentual inteiro de 0 a 100.');return}
+      ministrySimilarityMinimum=value;
+      await loadMinistryReview();
+     };
      by('realMinistryReview').onclick=async ev=>{
       const toggle=ev.target.closest('[data-ministry-review-toggle]');
       if(toggle){
@@ -487,7 +506,7 @@ async function adminRefresh(){
        return;
       }
       const button=ev.target.closest('[data-ministry-pending-approve],[data-ministry-pending-reject],[data-ministry-history-approve],[data-ministry-history-reject]');
-      if(!button)return;
+      if(!button||ministryDecisionBusy)return;
       const pendingAction=button.hasAttribute('data-ministry-pending-approve')||button.hasAttribute('data-ministry-pending-reject');
       const approve=button.hasAttribute('data-ministry-pending-approve')||button.hasAttribute('data-ministry-history-approve');
       const i=Number(button.dataset.ministryPendingApprove??button.dataset.ministryPendingReject??
@@ -496,15 +515,15 @@ async function adminRefresh(){
       if((item.status==='approved'&&approve)||(!approve&&['rejected','revoked'].includes(item.status))){
        statusLine('realMinistryReviewMessage','Esta decisão já está registrada.');return;
       }
-      if(!confirm((approve?'Confirmar':'Rejeitar ou revogar')+' a equivalência "'+item.name+'" → "'+item.official+'"?'))return;
-      button.disabled=true;
+      if(!confirm((approve?'Confirmar':item.status==='approved'?'Revogar':'Rejeitar')+' a equivalência "'+item.name+'" → "'+item.official+'"?'))return;
+      ministryDecisionBusy=true;button.disabled=true;
       try{
        const state=await api('/api/state');
        await send('/api/ministry-review',{revision:state.revision,official:item.official,name:item.name,approve});
-       await loadMinistryReview();
-       statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':'Equivalência rejeitada ou revogada.');
+       await refreshMinistrySections();
+       statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':item.status==='approved'?'Aprovação revogada.':'Equivalência rejeitada.');
       }catch(err){statusLine('realMinistryReviewMessage',err.message)}
-      finally{if(button.isConnected)button.disabled=false}
+      finally{ministryDecisionBusy=false;if(button.isConnected)button.disabled=false}
      };
     }catch(err){statusLine('realMinistryReviewMessage',err.message)}
    };
@@ -526,7 +545,7 @@ async function adminRefresh(){
         item.status==='approved-alias'?'Equivalente':item.status==='rejected'?'Rejeitado':item.status)+'</div>').join('')+'</details>';
      by('realMinistryProposals').onclick=async event=>{
       const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject],[data-proposal-alias]');
-      if(!button)return;
+      if(!button||ministryDecisionBusy)return;
       const approve=button.hasAttribute('data-proposal-distinct');
       const alias=button.hasAttribute('data-proposal-alias');
       const index=Number(approve?button.dataset.proposalDistinct:alias?button.dataset.proposalAlias:button.dataset.proposalReject),item=pending[index];
@@ -534,17 +553,22 @@ async function adminRefresh(){
       const target=alias?by('realMinistryProposals').querySelector('[data-proposal-target="'+index+'"]')?.value:'';
       if(alias&&!target){statusLine('realMinistryProposalsMessage','Selecione a pasta oficial para confirmar a equivalência.');return}
       if(!confirm((alias?'Vincular a '+target:approve?'Reconhecer como distinta':'Rejeitar')+' a denominação '+item.name+'?'))return;
-      button.disabled=true;
+      ministryDecisionBusy=true;button.disabled=true;
       try{
        const snapshot=await api('/api/state');
        if(alias)await send('/api/ministry-review',{revision:snapshot.revision,official:target,name:item.name,approve:true});
        else await send('/api/ministry-proposal-review',{revision:snapshot.revision,name:item.name,decision:approve?'distinct':'reject'});
-       await loadMinistryProposals();
+       await refreshMinistrySections();
        statusLine('realMinistryProposalsMessage','Decisão administrativa registrada.');
       }catch(error){statusLine('realMinistryProposalsMessage',error.message)}
-      finally{if(button.isConnected)button.disabled=false}
+      finally{ministryDecisionBusy=false;if(button.isConnected)button.disabled=false}
      };
     }catch(e){statusLine('realMinistryProposalsMessage',e.message)}
+   };
+   const refreshMinistrySections=async()=>{
+    admin=await api('/api/state');
+    await loadMinistryReview();
+    await Promise.all([loadMinistryProposals(),loadCustom(),refreshLockCenter()]);
    };
    by('realRefreshCustom').onclick=loadCustom;
    by('realRefreshReview').onclick=loadReview;
@@ -633,6 +657,7 @@ async function adminRefresh(){
      section.innerHTML='<h1>Central de bloqueios</h1><p role="status">Não foi possível consultar a central: '+esc(error.message)+'</p>';
     }
    }
+   refreshLockCenter=renderLockCenter;
    await renderLockCenter();
   }
   if(by('resultados')){
