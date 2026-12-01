@@ -832,6 +832,59 @@ def canonical_bet_for_scoring(bet, g):
     return {**bet,'rows':output}
 
 
+def collective_ministry_counts(c,g):
+    """Anonymous counts of definitive bets, only for definitively closed folders.
+
+    The same read-only scoring projection selects exact names before aliases.
+    For a folder closed before publication, use its approved catalog/official
+    decision as the projection target without inventing a published result.
+    """
+    definitive=_ministry_locked_names({**g,'temporaryLockedPastas':[]})
+    published={norm(r.get('n')):r for r in g.get('published',[])}
+    targets={norm(r.get('n')):r for r in _catalog_targets(g)}
+    targets.update(published)
+    # Published records are authoritative. For an unpublished locked principal,
+    # include approved aliases, but never collapse separately published rows.
+    projection=[]
+    for key,row in targets.items():
+        if key not in definitive: continue
+        aliases=_approved_ministry_aliases(row)
+        aliases.update(*( _approved_ministry_aliases(x) for x in _catalog_rows(g) if norm(x.get('n'))==key))
+        aliases-=set(published)-{key}
+        projection.append({**row,'ministryAliases':sorted(aliases)})
+    absorbed={alias for row in projection for alias in _approved_ministry_aliases(row)
+              if alias!=norm(row.get('n')) and alias not in published}
+    projection=[row for row in projection if norm(row.get('n')) not in absorbed]
+    eligible={norm(row.get('n')):row.get('n') for row in projection}
+    view={**g,'published':projection}
+    buckets={}
+    for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
+        seen=set()
+        for row in canonical_bet_for_scoring(json.loads(raw),view).get('rows',[]):
+            key=norm(row.get('n'))
+            if key not in eligible or key in seen: continue
+            seen.add(key)
+            bucket=buckets.setdefault(key,{'ministry':eligible[key],'participantCount':0,'titulars':{}})
+            bucket['participantCount']+=1
+            person=norm(row.get('person'))
+            if person and row.get('a')!='Extinguir':
+                item=bucket['titulars'].setdefault(person,{'name':row.get('person'),'count':0})
+                item['count']+=1
+    result=[]
+    for bucket in buckets.values():
+        # Do not expose individual guesses in a single-participant aggregate.
+        if bucket['participantCount']<2: continue
+        result.append({**bucket,'titulars':sorted(bucket['titulars'].values(),key=lambda x:(-x['count'],norm(x['name'])))})
+    return sorted(result,key=lambda x:norm(x['ministry']))
+
+
+@app.get('/api/collective-quotations')
+def collective_quotations(uid=Depends(session)):
+    with connect() as c:
+        _,g=game(c)
+        return {'ministries':collective_ministry_counts(c,g or {})}
+
+
 @app.get('/api/official-preview',dependencies=[Depends(admin)])
 def official_preview(index:int):
     """Read-only preview. Does not publish, lock a ministry or mutate the game."""
