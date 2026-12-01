@@ -155,8 +155,8 @@ def write(update:Update):
         if old and old.get('final'):
             raise HTTPException(409,'Apuração finalizada')
         if old and old.get('locked') and not state.get('locked'): raise HTTPException(409,'Rodada encerrada não pode ser reaberta')
-        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory','ministryProposals','ministryApprovedDistinct'):
-            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory','ministryProposals','ministryApprovedDistinct') else False if k=='extrasLocked' else {})
+        for k in ('published','publishedExtras','lockedPastas','extrasLocked','radar','radarHistory','ministryProposals','ministryApprovedDistinct','temporaryLockedPastas','temporaryFullLock','temporaryStructureLock'):
+            state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory','ministryProposals','ministryApprovedDistinct','temporaryLockedPastas') else False if k in ('extrasLocked','temporaryFullLock','temporaryStructureLock') else {})
         if state.get('final') and not (old or {}).get('final'):
             validate_final(state); state['locked']=True; state['extrasLocked']=True
         # Participant bets are never overwritten by the administrative snapshot.
@@ -185,7 +185,7 @@ def _ministry_known_names(g):
 
 def _ministry_locked_names(g):
     """Compute the active lock closure using ALL published names and aliases."""
-    frozen={norm(x) for x in g.get('lockedPastas',[]) if norm(x)}
+    frozen={norm(x) for x in g.get('lockedPastas',[])+g.get('temporaryLockedPastas',[]) if norm(x)}
     for official in g.get('published',[]):
         frozen.add(norm(official.get('n')))
         frozen.update(norm(x) for x in official.get('ministryAliases',[]) if norm(x))
@@ -208,6 +208,13 @@ def _validate_ministry_bet_transition(g, new, old):
     locked=_ministry_locked_names(g)
     old_rows=old.get('rows',[]) if isinstance(old,dict) else []
     new_rows=new.get('rows',[]) if isinstance(new,dict) else []
+    if g.get('temporaryStructureLock'):
+        from collections import Counter
+        def structural(rows):
+            return Counter((norm(row.get('n')),row.get('a'),norm(row.get('origin')))
+                           for row in rows)
+        if structural(old_rows)!=structural(new_rows):
+            raise HTTPException(409,'Estrutura ministerial temporariamente bloqueada')
     from collections import Counter
     old_protected=Counter(json.dumps(row,sort_keys=True,ensure_ascii=False) for row in old_rows
                           if _ministry_row_protected(row,locked))
@@ -246,7 +253,7 @@ def save_own(update:Update,uid=Depends(session)):
         c.execute('BEGIN IMMEDIATE'); _,g=game(c)
         if not g or not g.get('reference'):
             raise HTTPException(409,'Competição ainda não configurada pelo administrador')
-        if g and (g.get('locked') or g.get('final')): raise HTTPException(409,'Rodada encerrada')
+        if g and (g.get('locked') or g.get('final') or g.get('temporaryFullLock')): raise HTTPException(409,'Rodada encerrada ou bloqueio total administrativo ativo')
         nick,rev,old_d,old_b=c.execute('SELECT nick,revision,draft,bet FROM users WHERE id=?',(uid,)).fetchone()
         if rev!=update.revision: raise HTTPException(409,'Recarregue a página')
         d=update.state.get('draft'); bet=update.state.get('bet')
@@ -634,6 +641,126 @@ def ranking(uid=Depends(session)):
 @app.get('/api/audit',dependencies=[Depends(admin)])
 def history():
     with connect() as c: return [dict(ts=t,action=a,detail=json.loads(d)) for t,a,d in c.execute("SELECT ts,action,detail FROM audit WHERE action!='bet_update' ORDER BY id DESC LIMIT 100")]
+
+def _lock_center_rows(c,g):
+    """Build a read-only view; original guesses remain untouched."""
+    from collections import defaultdict
+    entries={}
+    def insert(name,origin):
+        if not isinstance(name,str) or not norm(name):
+            return
+        key=norm(name)
+        if key not in entries:
+            entries[key]={'name':name.strip(),'origins':set(),'aliases':set(),
+                          'participantCount':0}
+        entries[key]['origins'].add(origin)
+    for name in g.get('reference',[]): insert(name,'reference')
+    for item in g.get('official',[]): insert(item.get('n'),'official')
+    for item in g.get('published',[]): insert(item.get('n'),'published')
+    for n in g.get('lockedPastas',[])+g.get('temporaryLockedPastas',[]):
+        insert(n,'locked')
+    for p in g.get('ministryProposals',[]): insert(p.get('name'),'proposal')
+    for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
+        keys=set()
+        for row in json.loads(raw).get('rows',[]):
+            name=row.get('n')
+            insert(name,'participant')
+            if norm(name): keys.add(norm(name))
+        for key in keys: entries[key]['participantCount']+=1
+    for o in g.get('official',[])+g.get('published',[]):
+        key=norm(o.get('n'))
+        for alias in o.get('ministryAliases',[]):
+            insert(alias,'alias')
+            if key in entries: entries[key]['aliases'].add(norm(alias))
+            entries[norm(alias)]['aliases'].add(key)
+    frozen=_ministry_locked_names(g)
+    definitive={norm(x) for x in g.get('lockedPastas',[]) if norm(x)}
+    for o in g.get('published',[]):
+        definitive.add(norm(o.get('n')))
+        definitive.update(norm(x) for x in o.get('ministryAliases',[]) if norm(x))
+    # A legacy lock has no reversible provenance. Do not silently release it.
+    for o in g.get('official',[])+g.get('published',[]):
+        cluster={norm(o.get('n'))}|{norm(x) for x in o.get('ministryAliases',[])}
+        if cluster & definitive: definitive.update(cluster)
+    output=[]
+    for key,entry in sorted(entries.items()):
+        output.append({'name':entry['name'],'key':key,'origins':sorted(entry['origins']),
+                       'aliases':sorted(entry['aliases']),
+                       'participantCount':entry['participantCount'],
+                       'blocked':key in frozen,'definitive':key in definitive,
+                       'temporary':key in {norm(x) for x in g.get('temporaryLockedPastas',[])},
+                       'requiresReview':any(norm(p.get('name'))==key and p.get('status')=='pending'
+                                            for p in g.get('ministryProposals',[]))})
+    return output
+
+
+@app.get('/api/lock-center',dependencies=[Depends(admin)])
+def get_lock_center():
+    with connect() as c:
+        revision,g=game(c)
+        if not g:
+            raise HTTPException(409,'Competição ainda não configurada')
+        rows=_lock_center_rows(c,g)
+        return {'revision':revision,'ministries':rows,
+                'fullLock':bool(g.get('locked') or g.get('final') or g.get('temporaryFullLock')),
+                'temporaryFullLock':bool(g.get('temporaryFullLock')),
+                'permanentFullLock':bool(g.get('locked') or g.get('final')),
+                'structureLock':bool(g.get('temporaryStructureLock')),
+                'blocked':sum(row['blocked'] for row in rows),
+                'open':sum(not row['blocked'] for row in rows)}
+
+
+@app.post('/api/lock-center',dependencies=[Depends(admin)])
+def update_lock_center(body:dict):
+    """Reversible administrative controls never undo published/legacy locks."""
+    action=body.get('action')
+    permitted={'lock','unlock','lock_all','unlock_all','lock_structure','unlock_structure'}
+    if action not in permitted:
+        raise HTTPException(422,'Operação de bloqueio inválida')
+    if body.get('confirm') is not True:
+        raise HTTPException(422,'Confirmação explícita da operação obrigatória')
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        revision,g=game(c)
+        if not g or g.get('final'):
+            raise HTTPException(409,'Competição finalizada; bloqueios definitivos não podem ser revertidos')
+        if type(body.get('revision')) is not int or body.get('revision')!=revision:
+            raise HTTPException(409,'Estado alterado. Recarregue a central antes de confirmar')
+        name=body.get('name','')
+        temporary={norm(x) for x in g.get('temporaryLockedPastas',[]) if norm(x)}
+        if action in ('lock','unlock'):
+            if not isinstance(name,str) or not norm(name):
+                raise HTTPException(422,'Selecione uma pasta válida')
+            target=norm(name)
+            available={item['key']:item for item in _lock_center_rows(c,g)}
+            if target not in available:
+                raise HTTPException(404,'Pasta não cadastrada na central')
+            if action=='lock':
+                temporary.add(target)
+            else:
+                if available[target]['definitive']:
+                    raise HTTPException(409,'Bloqueio definitivo ou legado: não é permitido desbloquear')
+                if target not in temporary:
+                    raise HTTPException(409,'Pasta sem bloqueio administrativo reversível')
+                temporary.remove(target)
+            g['temporaryLockedPastas']=sorted(temporary)
+        elif action=='lock_all':
+            g['temporaryFullLock']=True
+        elif action=='unlock_all':
+            if g.get('locked'):
+                raise HTTPException(409,'Bloqueio permanente da rodada não pode ser removido')
+            g['temporaryFullLock']=False
+        elif action=='lock_structure':
+            g['temporaryStructureLock']=True
+        elif action=='unlock_structure':
+            g['temporaryStructureLock']=False
+        audit(c,'lock_center_'+action,{'actor':'admin','uid':0,
+                                       'ministry':norm(name) if action in ('lock','unlock') else '',
+                                       'at':int(time.time())})
+        c.execute('UPDATE game SET revision=?,state=? WHERE id=1',
+                  (revision+1,json.dumps(g,ensure_ascii=False)))
+    return {'revision':revision+1,'ok':True,'action':action}
+
 
 @app.post('/api/lock-pasta',dependencies=[Depends(admin)])
 def lock_pasta(body:dict):
