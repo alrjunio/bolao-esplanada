@@ -436,6 +436,20 @@ async function adminRefresh(){
     };
    }catch(err){statusLine('realReviewMessage',err.message)}};
    let ministryDecisionBusy=false;
+   // The confirmation stays inside the administrative page, not a native dialog.
+   const confirmMinistryDecision=(question,messageId)=>new Promise(resolve=>{
+    const message=by(messageId);
+    const panel=document.createElement('div');
+    panel.className='card';
+    panel.setAttribute('data-ministry-confirmation','');
+    panel.innerHTML='<p>'+esc(question)+'</p><div class="spread"><button type="button" data-ministry-confirm>Confirmar operação</button><button type="button" data-ministry-cancel>Cancelar</button></div>';
+    message.before(panel);
+    const finish=value=>{panel.remove();resolve(value);};
+    panel.querySelector('[data-ministry-confirm]').onclick=()=>finish(true);
+    panel.querySelector('[data-ministry-cancel]').onclick=()=>finish(false);
+    panel.querySelector('[data-ministry-confirm]').focus();
+    panel.scrollIntoView({block:'nearest'});
+   });
    let ministryReviewRequest=0;
    const loadMinistryReview=async()=>{
     const request=++ministryReviewRequest;
@@ -517,14 +531,20 @@ async function adminRefresh(){
       if((item.status==='approved'&&approve)||(!approve&&['rejected','revoked'].includes(item.status))){
        statusLine('realMinistryReviewMessage','Esta decisão já está registrada.');return;
       }
-      if(!confirm((approve?'Confirmar':item.status==='approved'?'Revogar':'Rejeitar')+' a equivalência "'+item.name+'" → "'+item.official+'"?'))return;
       ministryDecisionBusy=true;button.disabled=true;
       try{
-       const state=await api('/api/state');
-       await send('/api/ministry-review',{revision:state.revision,official:item.official,name:item.name,approve});
+       if(!Number.isInteger(item.revision)){statusLine('realMinistryReviewMessage','Decisão histórica sem referência atual. Atualize a conferência.');return;}
+       if(!await confirmMinistryDecision((approve?'Confirmar':item.status==='approved'?'Revogar':'Rejeitar')+' a equivalência "'+item.name+'" → "'+item.official+'"?','realMinistryReviewMessage')){
+        statusLine('realMinistryReviewMessage','Operação cancelada. Nenhuma alteração realizada.');return;
+       }
+       await send('/api/ministry-review',{revision:item.revision,official:item.official,name:item.name,approve});
        await refreshMinistrySections();
        statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':item.status==='approved'?'Aprovação revogada.':'Equivalência rejeitada.');
-      }catch(err){statusLine('realMinistryReviewMessage',err.message)}
+      }catch(err){
+       const reason=String(err.message||'Falha desconhecida');
+       await loadMinistryReview();
+       statusLine('realMinistryReviewMessage',(/estrutura ministerial bloqueada/i.test(reason)?'Operação proibida pelo bloqueio estrutural. ':'Operação não concluída: ')+reason);
+      }
       finally{ministryDecisionBusy=false;if(button.isConnected)button.disabled=false}
      };
     }catch(err){statusLine('realMinistryReviewMessage',err.message)}
@@ -536,15 +556,16 @@ async function adminRefresh(){
      const history=list.filter(item=>item.status!=='pending');
      by('realMinistryProposals').innerHTML='<h3>Pendentes de conferência ('+pending.length+')</h3>'+pending.map((item,i)=>
       '<div class="card"><b>'+esc(item.name)+'</b><p>'+esc(item.status)+'</p>'+
-      (item.status==='pending'?'<div class="spread"><button type="button" data-proposal-distinct="'+i+'">Confirmar pasta distinta</button>'+
+      (item.status==='pending'?'<label>Denominação principal da nova referência<input maxlength="300" data-proposal-reference="'+i+'" value="'+esc(item.name)+'"></label><div class="spread"><button type="button" data-proposal-distinct="'+i+'">Criar ministério de referência</button>'+
        '<button type="button" data-proposal-reject="'+i+'">Rejeitar denominação</button></div>'+
-       '<label>Possível equivalência (somente sugestão)<select data-proposal-target="'+i+'"><option value="">Escolha a pasta oficial</option>'+
+       '<label>Possível equivalência (somente sugestão)<select data-proposal-target="'+i+'"><option value="">Escolha o ministério existente</option>'+
        (item.suggestions||[]).map(x=>'<option value="'+esc(x.official)+'">'+esc(x.official)+' · similaridade '+x.similarity+'%</option>').join('')+
-       '</select></label><button type="button" data-proposal-alias="'+i+'">Confirmar equivalência selecionada</button>':'')+'</div>').join('')+
+       '</select></label><button type="button" data-proposal-alias="'+i+'">Vincular a ministério existente</button>':'')+'</div>').join('')+
       (pending.length?'':'<p class="muted">Nenhuma solicitação pendente.</p>')+
       '<details><summary>Histórico de conferências ('+history.length+')</summary>'+history.map(item=>
        '<div class="row"><strong>'+esc(item.name)+'</strong> — '+esc(item.status==='approved-distinct'?'Liberado como distinto':
-        item.status==='approved-alias'?'Equivalente':item.status==='rejected'?'Rejeitado':item.status)+'</div>').join('')+'</details>';
+        item.status==='approved-alias'?'Equivalente':item.status==='rejected'?'Rejeitado':item.status)+(item.referenceName?' · Referência: '+esc(item.referenceName):'')+'</div>').join('')+'</details>'+
+      '<p class="muted">Criar referência não publica resultado, não altera a estrutura original nem concede pontos.</p>';
      by('realMinistryProposals').onclick=async event=>{
       const button=event.target.closest('[data-proposal-distinct],[data-proposal-reject],[data-proposal-alias]');
       if(!button||ministryDecisionBusy)return;
@@ -553,16 +574,23 @@ async function adminRefresh(){
       const index=Number(approve?button.dataset.proposalDistinct:alias?button.dataset.proposalAlias:button.dataset.proposalReject),item=pending[index];
       if(!item)return;
       const target=alias?by('realMinistryProposals').querySelector('[data-proposal-target="'+index+'"]')?.value:'';
-      if(alias&&!target){statusLine('realMinistryProposalsMessage','Selecione a pasta oficial para confirmar a equivalência.');return}
-      if(!confirm((alias?'Vincular a '+target:approve?'Reconhecer como distinta':'Rejeitar')+' a denominação '+item.name+'?'))return;
+      if(alias&&!target){statusLine('realMinistryProposalsMessage','Selecione o ministério existente para confirmar a equivalência.');return}
+      const principal=approve?by('realMinistryProposals').querySelector('[data-proposal-reference="'+index+'"]')?.value.trim():'';
+      if(approve&&!principal){statusLine('realMinistryProposalsMessage','Informe a denominação principal da referência.');return}
       ministryDecisionBusy=true;button.disabled=true;
       try{
-       const snapshot=await api('/api/state');
-       if(alias)await send('/api/ministry-review',{revision:snapshot.revision,official:target,name:item.name,approve:true});
-       else await send('/api/ministry-proposal-review',{revision:snapshot.revision,name:item.name,decision:approve?'distinct':'reject'});
+       if(!await confirmMinistryDecision((alias?'Vincular a '+target:approve?'Criar referência '+principal+' a partir de':'Rejeitar')+' a denominação '+item.name+'?','realMinistryProposalsMessage')){
+        statusLine('realMinistryProposalsMessage','Operação cancelada. Nenhuma alteração realizada.');return;
+       }
+       if(alias)await send('/api/ministry-review',{revision:item.revision,official:target,name:item.name,approve:true});
+       else await send('/api/ministry-proposal-review',{revision:item.revision,name:item.name,decision:approve?'create-reference':'reject',...(approve?{referenceName:principal}:{})});
        await refreshMinistrySections();
        statusLine('realMinistryProposalsMessage','Decisão administrativa registrada.');
-      }catch(error){statusLine('realMinistryProposalsMessage',error.message)}
+      }catch(error){
+       const reason=String(error.message||'Falha desconhecida');
+       await loadMinistryProposals();
+       statusLine('realMinistryProposalsMessage',(/estrutura ministerial bloqueada/i.test(reason)?'Operação proibida pelo bloqueio estrutural. ':'Operação não concluída: ')+reason);
+      }
       finally{ministryDecisionBusy=false;if(button.isConnected)button.disabled=false}
      };
     }catch(e){statusLine('realMinistryProposalsMessage',e.message)}
