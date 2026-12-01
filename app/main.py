@@ -217,11 +217,14 @@ def _catalog_rows(g):
 def _catalog_targets(g):
     """Administrative targets, not official results."""
     rows={norm(n):{'n':n} for n in g.get('reference',[]) if norm(n)}
-    for row in _catalog_rows(g):
-        rows[norm(row.get('n'))]=row
+    proposal_names={norm(p.get('name')):p.get('name') for p in g.get('ministryProposals',[])}
+    for n in g.get('ministryApprovedDistinct',[]):
+        if norm(n): rows.setdefault(norm(n),{'n':proposal_names.get(norm(n),n)})
+    catalog={norm(row.get('n')):row for row in _catalog_rows(g)}
+    rows.update(catalog)
     for row in g.get('official',[])+g.get('published',[]):
         key=norm(row.get('n'))
-        previous=rows.get(key,{})
+        previous=catalog.get(key,{})
         rows[key]={**row,
                    'ministryAliases':sorted(set(previous.get('ministryAliases',[])+row.get('ministryAliases',[]))),
                    'ministryRejected':sorted(set(previous.get('ministryRejected',[])+row.get('ministryRejected',[])))}
@@ -477,6 +480,13 @@ def propose_ministry(body:dict,uid=Depends(session)):
     return {'status':'pending','message':'Solicitação recebida. A pasta só poderá ser usada após conferência.'}
 
 
+@app.get('/api/ministry-reference-catalog',dependencies=[Depends(admin)])
+def ministry_reference_catalog():
+    with connect() as c:
+        _,g=game(c)
+        return _catalog_rows(g or {})
+
+
 @app.get('/api/ministry-proposals',dependencies=[Depends(admin)])
 def pending_ministry_proposals():
     with connect() as c:
@@ -537,6 +547,7 @@ def decide_ministry_proposal(body:dict):
                 g.setdefault('ministryReviewHistory',[]).append({'official':primary,'name':key,'action':'approve','at':int(time.time()),'actor':'admin'})
             audit(c,'ministry_reference_create',{'name':key,'reference':principal,'actor':'admin'})
         if decision=='distinct':
+            _catalog_guard(g)
             if key in _ministry_known_names(g) or key in _ministry_locked_names(g):
                 raise HTTPException(409,'Denominação já vinculada ou bloqueada; não pode ser aprovada como distinta')
             approved.add(key)
@@ -637,7 +648,7 @@ def review_ministry(body:dict):
         if catalog_only:
             _catalog_guard(g)
             if not catalog_targets:
-                principal=next((n for n in g.get('reference',[]) if norm(n)==official),None)
+                principal=next((row.get('n') for row in _catalog_targets(g) if norm(row.get('n'))==official),None)
                 if not principal: raise HTTPException(404,'Referência ministerial não encontrada')
                 row={'n':principal,'ministryAliases':[],'ministryRejected':[]}
                 g.setdefault('ministryReferenceCatalog',[]).append(row)
@@ -666,9 +677,11 @@ def review_ministry(body:dict):
             collision=[r.get('n') for r in g.get('official',[])+g.get('published',[])+_catalog_rows(g)
                        if norm(r.get('n'))!=official and (norm(r.get('n'))==alias
                            or alias in {norm(x) for x in r.get('ministryAliases',[])})]
-            if approve and collision:
+            if collision and (approve or (proposal and proposal.get('status')=='approved-alias')):
                 raise HTTPException(409,'Denominação já vinculada à pasta '+str(collision[0]))
         published=any(norm(r.get('n'))==official for r in g.get('published',[]))
+        # Capture definitive closure before removing any alias.
+        definitive_before=_ministry_locked_names({**g,'temporaryLockedPastas':[]})
         was_approved=any(alias in {norm(x) for x in r.get('ministryAliases',[])} for r in targets)
         was_rejected=any(alias in {norm(x) for x in r.get('ministryRejected',[])} for r in targets)
         if (approve and was_approved) or (not approve and was_rejected and not was_approved):
@@ -691,7 +704,7 @@ def review_ministry(body:dict):
             g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
         # A catalog alias may have become definitively protected after the
         # reference was published or permanently locked. Never reopen it.
-        if action=='revoke' and (published or official in {norm(n) for n in g.get('lockedPastas',[])}):
+        if action=='revoke' and alias in definitive_before:
             g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
         if proposal:
             proposal['status']='approved-alias' if approve else 'rejected'
