@@ -166,6 +166,9 @@ def write(update:Update):
             state[k]=(old or {}).get(k, [] if k in ('published','lockedPastas','radar','radarHistory','ministryProposals','ministryApprovedDistinct','ministryReviewHistory','ministryReferenceCatalog','temporaryLockedPastas') else False if k in ('extrasLocked','temporaryFullLock','temporaryStructureLock') else {})
         if state.get('final') and not (old or {}).get('final'):
             validate_final(state); state['locked']=True; state['extrasLocked']=True
+        for row in state.get('official',[]):
+            if any(_ministry_pair_forbidden(row.get('n'),alias) for alias in row.get('ministryAliases',[])):
+                raise HTTPException(409,'GER-111-A: vínculo entre pastas distintas proibido')
         # Participant bets are never overwritten by the administrative snapshot.
         state['players']=old.get('players',[]) if old else []
         raw=json.dumps(state,ensure_ascii=False,allow_nan=False)
@@ -219,6 +222,32 @@ def _reference_id(name):
     return 'ref-'+hashlib.sha256(norm(name).encode('utf-8')).hexdigest()
 
 
+def _ratified_ministry_group(name):
+    key=norm(name)
+    for principal in ('seguranca publica','justica e seguranca publica'):
+        if key in (principal,'ministerio da '+principal):
+            return principal
+    return None
+
+
+def _ministry_pair_forbidden(a,b):
+    left,right=_ratified_ministry_group(a),_ratified_ministry_group(b)
+    return bool(left and right and left!=right)
+
+
+def _ratified_unpublished_variant(g,target,alias):
+    """Only the ratified principal may absorb its unpublished variant."""
+    group=_ratified_ministry_group(target)
+    published={norm(r.get('n')) for r in g.get('published',[])}
+    return bool(group and target==group and alias=='ministerio da '+group
+                and alias not in published)
+
+
+def _approved_ministry_aliases(row):
+    return {norm(x) for x in row.get('ministryAliases',[]) if norm(x)
+            and not _ministry_pair_forbidden(row.get('n'),x)}
+
+
 def _catalog_targets(g):
     """Administrative targets, not official results."""
     rows={norm(n):{'n':n} for n in g.get('reference',[]) if norm(n)}
@@ -269,10 +298,10 @@ def _ministry_locked_names(g):
     frozen={norm(x) for x in g.get('lockedPastas',[])+g.get('temporaryLockedPastas',[]) if norm(x)}
     for official in g.get('published',[]):
         frozen.add(norm(official.get('n')))
-        frozen.update(norm(x) for x in official.get('ministryAliases',[]) if norm(x))
+        frozen.update(_approved_ministry_aliases(official))
     # Resolve lock closure across catalog and official aliases, including
     # a later publication of a catalog reference.
-    clusters=[{norm(o.get('n'))}|{norm(x) for x in o.get('ministryAliases',[]) if norm(x)}
+    clusters=[{norm(o.get('n'))}|_approved_ministry_aliases(o)
               for o in g.get('official',[])+g.get('published',[])+_catalog_rows(g)]
     while True:
         before=len(frozen)
@@ -443,8 +472,12 @@ def publish(body:dict):
             idx=body.get('index');rows=g.get('official',[])
             if not isinstance(idx,int) or not 0<=idx<len(rows): raise HTTPException(422,'Registro inválido')
             r=rows[idx].copy();validate_bet({'rows':[r]})
+            key=norm(r.get('n'))
+            if any(key in _approved_ministry_aliases(x) and norm(x.get('n'))!=key for x in g.get('published',[])+g.get('official',[])+_catalog_rows(g)):
+                raise HTTPException(409,'Denominação vinculada a outra referência; revogue a equivalência antes de publicar separadamente')
             if not norm(r.get('n')) or not r.get('source','').strip() or not (r.get('structureConfirmed') or any(r.get(k) for k in ('person','party','status'))): raise HTTPException(422,'Informe fonte e pelo menos um campo confirmado')
-            approved_ministry_aliases={norm(x) for x in r.get('ministryAliases',[]) if norm(x)}
+            approved_ministry_aliases=_approved_ministry_aliases(r)|set().union(*(_approved_ministry_aliases(x) for x in _catalog_rows(g) if norm(x.get('n'))==norm(r.get('n'))))
+            r['ministryAliases']=sorted(approved_ministry_aliases)
             g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{norm(r['n'])}|approved_ministry_aliases|{norm(x) for x in body.get('related',[]) if isinstance(x,str) and x.strip()});g['extrasLocked']=True
             published=g.get('published',[]); r['nameAliases']=next((x.get('nameAliases',[]) for x in published if norm(x.get('n'))==norm(r['n']) and norm(x.get('person'))==norm(r.get('person'))),[]);oldkey=r.get('publishedKey',norm(r['n']));published=[x for x in published if norm(x['n'])!=oldkey and norm(x['n'])!=norm(r['n'])];published.append(r);g['published']=published;rows[idx]['publishedKey']=norm(r['n'])
         audit(c,'publish',{'index':body.get('index'),'extras':bool(body.get('extras'))});c.execute('UPDATE game SET revision=?,state=? WHERE id=1',(rev+1,json.dumps(g,ensure_ascii=False)))
@@ -574,12 +607,16 @@ def ministry_candidates(c, g):
     known=set(official_by_name)
     suggestions={}
     for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
+        seen=set()
         for row in json.loads(raw).get('rows',[]):
             name=row.get('n','')
             key=norm(name)
-            if key and key not in known:
+            if key:
                 suggestions.setdefault(key,dict(name=name,count=0))
-                suggestions[key]['count']+=1
+                # Count participants, not duplicated rows.
+                if key not in seen:
+                    suggestions[key]['count']+=1
+                    seen.add(key)
     # Proposals are reviewable even before any participant can use them.
     # Keep real bet counts and the original proposal spelling.
     for proposal in g.get('ministryProposals',[]):
@@ -591,7 +628,7 @@ def ministry_candidates(c, g):
     result=[]
     for o in official:
         target=norm(o.get('n'))
-        aliases={norm(x) for x in o.get('ministryAliases',[])}
+        aliases=_approved_ministry_aliases(o)
         rejected={norm(x) for x in o.get('ministryRejected',[])}
         events=[e for e in g.get('ministryReviewHistory',[]) if norm(e.get('official'))==target]
         # Recover decided pairs even without bets; do not invent decisions
@@ -602,6 +639,11 @@ def ministry_candidates(c, g):
             if key and key!=target:
                 candidates.setdefault(key,dict(name=proposal_names.get(key,name),count=0))
         for key,data in candidates.items():
+            if key==target: continue
+            if _ministry_pair_forbidden(target,key): continue
+            # Distinct official results cannot be collapsed into one.
+            if key in {norm(r.get('n')) for r in g.get('official',[])+g.get('published',[])} and key not in aliases and key not in rejected and not _ratified_unpublished_variant(g,target,key):
+                continue
             ratio=SequenceMatcher(None,target,key).ratio()
             last=next((e for e in reversed(events) if norm(e.get('name'))==key),None)
             status=('approved' if key in aliases else
@@ -678,6 +720,11 @@ def review_ministry(body:dict):
             _catalog_no_retroactive_bet(c,g,alias)
         if alias==official:
             raise HTTPException(422,'A denominação principal não pode ser vinculada a si mesma')
+        if approve and _ministry_pair_forbidden(official,alias):
+            raise HTTPException(409,'GER-111-A: Segurança Pública e Justiça e Segurança Pública são pastas distintas')
+        same_ratified_group=_ratified_unpublished_variant(g,official,alias)
+        if approve and _ratified_ministry_group(official) and _ratified_ministry_group(official)==_ratified_ministry_group(alias) and not same_ratified_group:
+            raise HTTPException(409,'Vincule somente a variante não publicada à referência principal ratificada')
         # Accept aliases only if an active registered participant used the denomination.
         existing={norm(r.get('n')) for (raw,) in c.execute(
             "SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"
@@ -686,16 +733,16 @@ def review_ministry(body:dict):
         proposal=next((p for p in proposals if norm(p.get('name'))==alias),None)
         prior_decision=any(alias in {norm(x) for x in r.get('ministryAliases',[])+r.get('ministryRejected',[])}
                            for r in targets)
-        if alias not in existing and not proposal and not prior_decision:
+        if alias not in existing and not proposal and not prior_decision and alias not in _ministry_known_names(g):
             raise HTTPException(422,'Denominação não encontrada em palpites ou solicitações')
         if alias!=official:
-            if approve and alias in {norm(x) for x in g.get('ministryApprovedDistinct',[])}:
+            if approve and not same_ratified_group and alias in {norm(x) for x in g.get('ministryApprovedDistinct',[])}:
                 raise HTTPException(409,'Pasta já aprovada como distinta; decisões conflitantes não permitidas')
-            if approve and alias in {norm(x) for x in g.get('reference',[])}:
+            if approve and not same_ratified_group and alias in {norm(x) for x in g.get('reference',[])}:
                 raise HTTPException(409,'Denominação pertence à estrutura ministerial de referência')
             # One participant denomination cannot count toward two distinct ministries.
             collision=[r.get('n') for r in g.get('official',[])+g.get('published',[])+_catalog_rows(g)
-                       if norm(r.get('n'))!=official and (norm(r.get('n'))==alias
+                       if norm(r.get('n'))!=official and ((norm(r.get('n'))==alias and not same_ratified_group)
                            or alias in {norm(x) for x in r.get('ministryAliases',[])})]
             if collision and (approve or (proposal and proposal.get('status')=='approved-alias')):
                 raise HTTPException(409,'Denominação já vinculada à pasta '+str(collision[0]))
@@ -720,8 +767,8 @@ def review_ministry(body:dict):
             r['ministryRejected']=sorted(rejected)
         # A newly approved variant of a published ministry becomes immediately
         # immutable for participants. Revocation never reopens published locks.
-        if approve and published:
-            g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias})
+        if approve and (published or official in definitive_before or alias in definitive_before):
+            g['lockedPastas']=sorted(set(g.get('lockedPastas',[]))|{alias,official})
         # A catalog alias may have become definitively protected after the
         # reference was published or permanently locked. Never reopen it.
         if action=='revoke' and alias in definitive_before:
@@ -747,7 +794,8 @@ def canonical_bet_for_scoring(bet, g):
     by_alias={}
     for o in official:
         name=norm(o.get('n'))
-        for alias in [name]+[norm(x) for x in o.get('ministryAliases',[])]:
+        catalog_aliases=set().union(*(_approved_ministry_aliases(r) for r in _catalog_rows(g) if norm(r.get('n'))==name))
+        for alias in {name}|_approved_ministry_aliases(o)|catalog_aliases:
             if alias:
                 by_alias.setdefault(alias,set()).add(name)
     rows=bet.get('rows',[])
@@ -782,6 +830,71 @@ def canonical_bet_for_scoring(bet, g):
         else:
             output.append(row.copy())
     return {**bet,'rows':output}
+
+
+def collective_ministry_counts(c,g):
+    """Anonymous counts of definitive bets, only for definitively closed folders.
+
+    The same read-only scoring projection selects exact names before aliases.
+    For a folder closed before publication, use its approved catalog/official
+    decision as the projection target without inventing a published result.
+    """
+    definitive=_ministry_locked_names({**g,'temporaryLockedPastas':[]})
+    published={norm(r.get('n')):r for r in g.get('published',[])}
+    targets={norm(r.get('n')):r for r in _catalog_targets(g)}
+    targets.update(published)
+    # Published records are authoritative. For an unpublished locked principal,
+    # include approved aliases, but never collapse separately published rows.
+    projection=[]
+    for key,row in targets.items():
+        if key not in definitive: continue
+        aliases=_approved_ministry_aliases(row)
+        aliases.update(*( _approved_ministry_aliases(x) for x in _catalog_rows(g) if norm(x.get('n'))==key))
+        aliases-=set(published)-{key}
+        projection.append({**row,'ministryAliases':sorted(aliases)})
+    absorbed={alias for row in projection for alias in _approved_ministry_aliases(row)
+              if alias!=norm(row.get('n')) and alias not in published}
+    projection=[row for row in projection if norm(row.get('n')) not in absorbed]
+    eligible={norm(row.get('n')):row.get('n') for row in projection}
+    view={**g,'published':projection}
+    buckets={}
+    for (raw,) in c.execute("SELECT bet FROM users WHERE status='active' AND bet IS NOT NULL"):
+        seen=set()
+        for row in canonical_bet_for_scoring(json.loads(raw),view).get('rows',[]):
+            key=norm(row.get('n'))
+            if key not in eligible or key in seen: continue
+            seen.add(key)
+            bucket=buckets.setdefault(key,{'ministry':eligible[key],'participantCount':0,'titulars':{}})
+            bucket['participantCount']+=1
+            person=norm(row.get('person'))
+            if person and row.get('a')!='Extinguir':
+                item=bucket['titulars'].setdefault(person,{'name':row.get('person'),'count':0})
+                item['count']+=1
+    result=[]
+    for bucket in buckets.values():
+        # Do not expose individual guesses in a single-participant aggregate.
+        if bucket['participantCount']<2: continue
+        # Suppress the whole breakdown if any cell or its complement is
+        # a singleton; totals must not reconstruct a suppressed cell.
+        cells=list(bucket['titulars'].values())
+        total=bucket['participantCount']
+        residual=total-sum(x['count'] for x in cells)
+        if residual==1 or any(x['count']==1 or total-x['count']==1 for x in cells):
+            continue
+        result.append({**bucket,'titulars':sorted(cells,key=lambda x:(-x['count'],norm(x['name'])))})
+    return sorted(result,key=lambda x:norm(x['ministry']))
+
+
+@app.get('/api/collective-quotations')
+def collective_quotations(uid=Depends(session)):
+    with connect() as c:
+        _,g=game(c)
+        # During ongoing reconciliation, successive snapshots may reveal
+        # an individual's legacy guess by differencing. Release only after
+        # finalization, when administrative equivalences are immutable.
+        if not g or not g.get('final'):
+            return {'ministries':[]}
+        return {'ministries':collective_ministry_counts(c,g)}
 
 
 @app.get('/api/official-preview',dependencies=[Depends(admin)])
@@ -866,7 +979,7 @@ def _lock_center_rows(c,g):
         for key in keys: entries[key]['participantCount']+=1
     for o in g.get('official',[])+g.get('published',[])+_catalog_rows(g):
         key=norm(o.get('n'))
-        for alias in o.get('ministryAliases',[]):
+        for alias in sorted(_approved_ministry_aliases(o)):
             alias_key=norm(alias)
             if not alias_key: continue
             insert(alias,'alias')
@@ -876,7 +989,7 @@ def _lock_center_rows(c,g):
     definitive={norm(x) for x in g.get('lockedPastas',[]) if norm(x)}
     for o in g.get('published',[]):
         definitive.add(norm(o.get('n')))
-        definitive.update(norm(x) for x in o.get('ministryAliases',[]) if norm(x))
+        definitive.update(_approved_ministry_aliases(o))
     # A legacy lock has no reversible provenance. Do not silently release it.
     clusters=[{norm(o.get('n'))}|{norm(x) for x in o.get('ministryAliases',[])}
               for o in g.get('official',[])+g.get('published',[])+_catalog_rows(g)]

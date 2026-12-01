@@ -461,7 +461,9 @@ async function adminRefresh(){
      const pending=allPending.filter(r=>!r.explicitProposal&&r.similarity>=ministrySimilarityMinimum)
       .sort((a,b)=>b.similarity-a.similarity);
      const groups=new Map();
-     pending.forEach((item,i)=>{const key=norm(item.name);if(!groups.has(key))groups.set(key,{name:item.name,items:[]});groups.get(key).items.push({item,i});});
+     const manual=allPending.filter(r=>!r.explicitProposal);
+     manual.forEach((item,i)=>{const key=norm(item.name);if(!groups.has(key))groups.set(key,{name:item.name,items:[],manual:[]});groups.get(key).manual.push({item,i});});
+     pending.forEach((item,i)=>{groups.get(norm(item.name)).items.push({item,i});});
      automaticSuggestionCount=pending.length;updateMinistrySuggestionCount();
      const decided=records.filter(r=>(r.status||'pending')!=='pending');
      const keyOf=(official,name)=>norm(official)+'|'+norm(name);
@@ -487,6 +489,8 @@ async function adminRefresh(){
      by('realMinistryReview').innerHTML=
       '<h3>Outras denominações em palpites ('+groups.size+')</h3>'+
       ([...groups.values()].map(group=>'<div class="card" data-automatic-ministry><b>'+esc(group.name)+'</b><span class="badge">Pendente</span>'+
+       '<label>Pesquisar referência para conferência manual<input type="search" data-legacy-search placeholder="Pesquisar ministério"></label><select data-legacy-target><option value="">Selecione uma referência</option>'+
+       group.manual.map(({item,i})=>'<option value="'+i+'">'+esc(item.official)+'</option>').join('')+'</select><button type="button" data-legacy-link>Vincular referência selecionada</button>'+
        group.items.map(({item,i})=>'<div class="row"><small>'+esc(item.official)+' · similaridade '+item.similarity+'%</small><div class="spread"><button type="button" data-ministry-pending-approve="'+i+'">Confirmar equivalência</button>'+
        '<button type="button" data-ministry-pending-reject="'+i+'">Rejeitar equivalência</button></div></div>').join('')+'</div>').join('')||
        '<p class="muted">Nenhuma equivalência pendente.</p>')+
@@ -505,7 +509,28 @@ async function adminRefresh(){
        radarTimestamp(event.at)+' · '+esc(event.name)+' → '+esc(event.official)+
        ' · '+statusLabel(event.action==='approve'?'approved':event.action==='revoke'?'revoked':'rejected')+
        '</small></div>').join('')+'</details>';
+     by('realMinistryReview').oninput=ev=>{
+      const input=ev.target.closest('[data-legacy-search]');if(!input)return;
+      const select=input.closest('[data-automatic-ministry]').querySelector('[data-legacy-target]');
+      for(const option of select.options)option.hidden=option.value!==''&&!norm(option.textContent).includes(norm(input.value));
+      if(select.selectedOptions[0]?.hidden)select.value='';
+     };
      by('realMinistryReview').onclick=async ev=>{
+      const manualButton=ev.target.closest('[data-legacy-link]');
+      if(manualButton){
+       const select=manualButton.closest('[data-automatic-ministry]').querySelector('[data-legacy-target]');
+       if(!select.value||ministryDecisionBusy){statusLine('realMinistryReviewMessage','Selecione uma referência válida.');return;}
+       const item=manual[Number(select.value)];if(!item)return;
+       ministryDecisionBusy=true;manualButton.disabled=true;
+       try{
+        if(!await confirmMinistryDecision('Vincular "'+item.name+'" → "'+item.official+'"?','realMinistryReviewMessage'))return;
+        await send('/api/ministry-review',{revision:item.revision,referenceId:item.referenceId,name:item.name,approve:true});
+        await refreshMinistrySections();await loadRanking();
+        statusLine('realMinistryReviewMessage','Equivalência confirmada.');
+       }catch(err){await loadMinistryReview();statusLine('realMinistryReviewMessage',err.message)}
+       finally{ministryDecisionBusy=false;if(manualButton.isConnected)manualButton.disabled=false;}
+       return;
+      }
       const toggle=ev.target.closest('[data-ministry-review-toggle]');
       if(toggle){
        const controls=by('realMinistryReview').querySelector('[data-ministry-review-actions="'+toggle.dataset.ministryReviewToggle+'"]');
@@ -530,6 +555,7 @@ async function adminRefresh(){
        }
        await send('/api/ministry-review',{revision:item.revision,referenceId:item.referenceId,name:item.name,approve});
        await refreshMinistrySections();
+       await loadRanking();
        statusLine('realMinistryReviewMessage',approve?'Equivalência confirmada.':item.status==='approved'?'Aprovação revogada.':'Equivalência rejeitada.');
       }catch(err){
        const reason=String(err.message||'Falha desconhecida');
