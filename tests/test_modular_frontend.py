@@ -51,7 +51,9 @@ class FrontendIntegration(unittest.TestCase):
         self.assertIn("by('officialAdd').onclick=async()=>",code)
         self.assertIn("await send('/api/state'",code)
         self.assertIn("Salvando registro oficial",code)
-        self.assertIn("Falha ao salvar:",code)
+        self.assertIn("Não foi possível salvar o resultado oficial:",code)
+        self.assertIn("Outro administrador ou módulo atualizou a apuração",code)
+        self.assertIn("Os campos foram preservados; revise e tente novamente.",code)
 
     def test_legacy_homepage_untouched(self):
         r=self.client.get('/')
