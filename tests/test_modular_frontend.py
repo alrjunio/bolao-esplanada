@@ -82,7 +82,14 @@ class FrontendIntegration(unittest.TestCase):
     def test_inf040_similarity_filter_is_display_only_and_keeps_explicit_proposals(self):
         code=self.client.get('/v3-assets/js/v3-integration.js').text
         self.assertIn("let ministrySimilarityMinimum=60",code)
-        self.assertIn("r.explicitProposal||r.similarity>=ministrySimilarityMinimum",code)
+        # INF-047-A: explicit proposals have one independent card, not an
+        # exception to the threshold for each candidate pair.
+        self.assertIn("!r.explicitProposal&&r.similarity>=ministrySimilarityMinimum",code)
+        self.assertIn("filter(x=>x.similarity>=ministrySimilarityMinimum)",code)
+        self.assertIn("data-ministry-proposal-card",code)
+        self.assertIn("data-proposal-automatic",code)
+        self.assertIn("filter(x=>norm(x.official).includes(norm(term)))",code)
+        self.assertNotIn("r.explicitProposal||r.similarity>=ministrySimilarityMinimum",code)
         self.assertIn(".sort((a,b)=>b.similarity-a.similarity)",code)
         self.assertIn("ministrySuggestionCount",code)
         self.assertIn("value<0||value>100",code)
