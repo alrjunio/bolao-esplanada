@@ -389,7 +389,7 @@ class ConsolidatedLockCenter(unittest.TestCase):
         for key in ("reference","official","published","total"):
             self.assertEqual(state.get(key),original.get(key))
         self.assertEqual(self.player.get("/api/own").json(),own)
-        self.assertTrue(any(e["action"]=="ministry_reference_create" for e in self.admin.get("/api/history").json()))
+        self.assertTrue(any(e["action"]=="ministry_reference_create" for e in self.admin.get("/api/audit").json()))
 
     def test_ger104_creation_blocked_by_total_and_individual_locks(self):
         name="Nova Secretaria"
