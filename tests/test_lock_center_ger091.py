@@ -148,6 +148,30 @@ class LockCenterTests(unittest.TestCase):
         self.assertEqual(stale.status_code,409,stale.text)
         self.assertTrue(self.center()['temporaryFullLock'])
 
+    def test_alias_group_lock_cannot_be_bypassed_through_canonical_name(self):
+        original=self.row('Justiça')
+        self.assertEqual(self.save([original]).status_code,200)
+        state=self.admin.get('/api/state').json()
+        record={**original,'source':'Fonte experimental','structureConfirmed':True}
+        self.assertEqual(self.admin.put('/api/state',json={
+            'revision':state['revision'],
+            'state':{**state['state'],'official':[record]}}).status_code,200)
+        alias='Secretaria Nacional de Justiça'
+        self.assertEqual(self.user.post('/api/ministry-proposals',json={
+            'name':alias}).status_code,200)
+        current=self.admin.get('/api/state').json()
+        reviewed=self.admin.post('/api/ministry-review',json={
+            'revision':current['revision'],'official':'Justiça',
+            'name':alias,'approve':True})
+        self.assertEqual(reviewed.status_code,200,reviewed.text)
+        self.assertEqual(self.action('lock',alias).status_code,200)
+        reported=self.center()['ministries']
+        self.assertTrue(next(r for r in reported if r['key']=='justica')['blocked'])
+        self.assertTrue(next(r for r in reported if r['key']==m.norm(alias))['blocked'])
+        self.assertEqual(self.save([{**original,'person':'Novo nome'}]).status_code,409)
+        self.assertEqual(self.action('unlock',alias).status_code,200)
+        self.assertEqual(self.save([{**original,'person':'Novo nome'}]).status_code,200)
+
     def test_audit_has_timestamp_actor_and_action(self):
         self.assertEqual(self.action('lock','Saúde').status_code,200)
         report=self.center()
