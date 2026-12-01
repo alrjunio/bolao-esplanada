@@ -486,8 +486,10 @@ async function adminRefresh(){
      if(!section.isConnected)return;
      const records=snapshot.ministries||[];
      section.innerHTML='<h1>Central de bloqueios</h1>'+
-      '<div class="grid two"><div class="card"><div class="metric">'+snapshot.open+'</div><small>Pastas abertas individualmente</small></div>'+
-      '<div class="card"><div class="metric red">'+snapshot.blocked+'</div><small>Pastas com bloqueio individual</small></div></div>'+
+      '<div class="grid two"><div class="card"><div class="metric">'+snapshot.open+'</div><small>Pastas efetivamente abertas</small></div>'+
+      '<div class="card"><div class="metric red">'+snapshot.blocked+'</div><small>Pastas efetivamente bloqueadas</small></div>'+
+      '<div class="card"><div class="metric">'+snapshot.definitiveBlocked+'</div><small>Bloqueios definitivos ou legados</small></div>'+
+      '<div class="card"><div class="metric">'+snapshot.temporaryBlocked+'</div><small>Bloqueios administrativos individuais</small></div></div>'+
       '<div class="card"><h3>Bloqueio total da competição</h3>'+
       '<p>'+(snapshot.fullLock?'Bloqueio total ativo':'Bloqueio total desativado')+'</p>'+
       '<button type="button" data-lock-action="'+(snapshot.temporaryFullLock?'unlock_all':'lock_all')+'" '+(snapshot.permanentFullLock?'disabled':'')+'>'+
@@ -504,7 +506,7 @@ async function adminRefresh(){
       '<div id="lockCenterRows" class="stack">'+records.map((r,i)=>
        '<div class="card" data-lock-row="'+i+'"><div class="spread"><div><h3>'+esc(r.name)+'</h3>'+
        '<small>'+esc(r.origins.join(', '))+' · '+r.participantCount+' participante(s)</small></div>'+
-       '<span class="badge">'+(r.definitive?'Definitivo':r.blocked?'Bloqueado':snapshot.fullLock?'Bloqueio total':'Aberto')+'</span></div>'+
+       '<span class="badge">'+(r.definitive?'Definitivo/legado':r.temporary?'Administrativo':snapshot.fullLock?'Bloqueio total':r.blocked?'Bloqueado':'Aberto')+'</span></div>'+
        (r.aliases.length?'<small>Equivalências reconhecidas: '+esc(r.aliases.join(', '))+'</small>':'')+
        (r.requiresReview?'<p class="muted">Denominação aguardando conferência administrativa</p>':'')+
        '<div class="spread"><button type="button" data-lock-item="'+i+'" data-lock-action="'+(r.temporary?'unlock':'lock')+'" '+
@@ -522,8 +524,8 @@ async function adminRefresh(){
       for(const el of section.querySelectorAll('[data-lock-row]')){
        const r=records[Number(el.dataset.lockRow)];
        const matches=norm(r.name).includes(search)||r.aliases.some(alias=>alias.includes(search));
-       const selected=filter==='all'||(filter==='open'&&!r.blocked)||
-        (filter==='blocked'&&r.blocked)||(filter==='definitive'&&r.definitive)||
+       const selected=filter==='all'||(filter==='open'&&!r.blocked&&!snapshot.fullLock)||
+        (filter==='blocked'&&(r.blocked||snapshot.fullLock))||(filter==='definitive'&&r.definitive)||
         (filter==='temporary'&&r.temporary)||(filter==='review'&&r.requiresReview);
        el.hidden=!(matches&&selected);el.style.display=el.hidden?'none':'';
        if(!el.hidden)visible++;
