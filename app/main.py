@@ -383,8 +383,8 @@ def propose_ministry(body:dict,uid=Depends(session)):
     with connect() as c:
         c.execute('BEGIN IMMEDIATE')
         revision,g=game(c)
-        if not g or g.get('final') or g.get('locked'):
-            raise HTTPException(409,'Solicitações indisponíveis com a rodada encerrada')
+        if not g or g.get('final') or g.get('locked') or g.get('temporaryFullLock'):
+            raise HTTPException(409,'Solicitações indisponíveis com a rodada encerrada ou bloqueio total ativo')
         if key in _ministry_known_names(g):
             raise HTTPException(409,'Denominação já reconhecida; confira se a pasta está bloqueada')
         proposals=list(g.get('ministryProposals',[]))
