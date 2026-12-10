@@ -388,7 +388,26 @@ class ConsolidatedLockCenter(unittest.TestCase):
         state=self.admin.get("/api/state").json()["state"]
         for key in ("reference","official","published","total"):
             self.assertEqual(state.get(key),original.get(key))
-        self.assertEqual(self.player.get("/api/own").json(),own)
+        response=self.player.get("/api/own")
+        self.assertEqual(response.status_code,200,response.text)
+        updated=response.json()
+        # Administrative catalog and game revision are dynamic metadata;
+        # every other field of the participant response remains invariant.
+        self.assertEqual(updated["revision"],own["revision"])
+        self.assertEqual(updated["state"]["draft"],own["state"]["draft"])
+        self.assertEqual(updated["state"]["bet"],own["state"]["bet"])
+        metadata={"knownMinistryKeys","gameRevision"}
+        def without_admin_metadata(payload):
+            return {**payload,"state":{k:v for k,v in payload["state"].items()
+                                       if k not in metadata}}
+        self.assertEqual(without_admin_metadata(updated),without_admin_metadata(own))
+        self.assertEqual(own["state"]["knownMinistryKeys"],sorted(map(m.norm,("Justiça","Saúde"))))
+        expected_keys=set(own["state"]["knownMinistryKeys"])|{
+            m.norm("Ministério Digital"),m.norm("Secretaria Digital"),m.norm("Departamento Digital")}
+        self.assertEqual(updated["state"]["knownMinistryKeys"],sorted(expected_keys))
+        self.assertNotIn(m.norm("Outra Secretaria"),updated["state"]["knownMinistryKeys"])
+        self.assertGreater(updated["state"]["gameRevision"],own["state"]["gameRevision"])
+        self.assertEqual(updated["state"]["gameRevision"],self.center()["revision"])
         self.assertTrue(any(e["action"]=="ministry_reference_create" for e in self.admin.get("/api/audit").json()))
 
     def test_ger104_creation_blocked_by_total_and_individual_locks(self):
