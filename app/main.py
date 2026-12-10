@@ -207,6 +207,8 @@ def own(uid=Depends(session)):
                  'lockedPastas':sorted(locked_names),
                  'blockedMinistries':visible_blocked,
                  'ministryProposalStatuses':status_by_name,
+                 'knownMinistryKeys':sorted(_ministry_known_names(g)),
+                 'gameRevision':game(c)[0],
                  'structureLocked':bool(g.get('temporaryStructureLock')),
                  'extrasLocked':g.get('extrasLocked',False),
                  'draft':json.loads(draft) if draft else None,
@@ -341,7 +343,9 @@ def _validate_ministry_bet_transition(g, new, old):
     new_unknown=Counter(json.dumps(row,sort_keys=True,ensure_ascii=False) for row in new_rows
                         if norm(row.get('n')) not in known)
     if any(count>old_unknown.get(signature,0) for signature,count in new_unknown.items()):
-        raise HTTPException(409,'Nova denominação ministerial exige conferência administrativa prévia')
+        names=sorted({json.loads(signature).get('n','') for signature,count in new_unknown.items()
+                      if count>old_unknown.get(signature,0)})
+        raise HTTPException(409,'Nova denominação ministerial exige conferência administrativa prévia: '+', '.join(names))
     # A structural origin with an unreviewed denomination is also unsafe:
     # otherwise a known new ministry could refer to a locked ministry by
     # spelling it differently. Preserve genuinely legacy rows only unchanged.
@@ -353,9 +357,56 @@ def _validate_ministry_bet_transition(g, new, old):
         if norm(row.get('origin')) and norm(row.get('origin')) not in known)
     if any(count>old_unknown_origins.get(signature,0)
            for signature,count in new_unknown_origins.items()):
-        raise HTTPException(409,'Pasta de origem não reconhecida: solicite conferência administrativa')
+        names=sorted({json.loads(signature).get('origin','') for signature,count in new_unknown_origins.items()
+                      if count>old_unknown_origins.get(signature,0)})
+        raise HTTPException(409,'Pasta de origem não reconhecida: solicite conferência administrativa: '+', '.join(names))
     # Legacy unresolved guesses survive only unchanged. Approved aliases
     # of locked ministries are covered by the protected-row multiset above.
+
+
+@app.post('/api/own/register')
+def register_open_bet(body:dict,uid=Depends(session)):
+    """Explicitly register open rows; preserve the stored draft and frozen definitive data."""
+    if not uid: raise HTTPException(403,'Use administração')
+    if body.get('confirm') is not True:
+        raise HTTPException(422,'Confirme o registro das pastas abertas')
+    with connect() as c:
+        c.execute('BEGIN IMMEDIATE')
+        game_rev,g=game(c)
+        if not g or not g.get('reference') or g.get('locked') or g.get('final') or g.get('temporaryFullLock'):
+            raise HTTPException(409,'Competição indisponível ou bloqueada')
+        user=c.execute("SELECT nick,revision,bet,account_uuid FROM users WHERE id=? AND status='active'",(uid,)).fetchone()
+        if not user: raise HTTPException(403,'Conta indisponível')
+        nick,rev,raw,identity=user
+        if body.get('revision')!=rev or body.get('gameRevision')!=game_rev:
+            raise HTTPException(409,'Dados ou bloqueios alterados. Recarregue a página antes de confirmar novamente.')
+        submitted=body.get('bet')
+        if not isinstance(submitted,dict) or not isinstance(submitted.get('rows'),list) or len(submitted['rows'])>200:
+            raise HTTPException(422,'Aposta inválida')
+        validate_bet(submitted,check_party=False)
+        previous=json.loads(raw) if raw else {}
+        locked=_ministry_locked_names(g)
+        protected=lambda row:_ministry_row_protected(row,locked)
+        bet={**submitted,'nick':nick,'rows':[row for row in submitted['rows'] if not protected(row)]
+             +[row for row in previous.get('rows',[]) if protected(row)]}
+        if g.get('extrasLocked'):
+            bet['total']=previous.get('total',40)
+            bet['extras']=previous.get('extras',{})
+        if len(bet['rows'])>200: raise HTTPException(422,'Limite de 200 registros excedido')
+        validate_bet(bet,strict=True,check_party=False)
+        # Validate changed/open rows without revalidating historical party labels.
+        from collections import Counter
+        old_rows=Counter(json.dumps(row,sort_keys=True,ensure_ascii=False) for row in previous.get('rows',[]))
+        for row in bet['rows']:
+            signature=json.dumps(row,sort_keys=True,ensure_ascii=False)
+            if old_rows[signature]: old_rows[signature]-=1
+            else: validate_bet({'rows':[row]},check_party=True)
+        _validate_ministry_bet_transition(g,bet,previous)
+        encoded=json.dumps(bet,ensure_ascii=False,allow_nan=False)
+        if len(encoded.encode())>200000: raise HTTPException(413,'Aposta muito grande')
+        audit(c,'bet_update',{'uid':uid,'account_uuid':identity,'previous':json.loads(raw) if raw else None,'bet':bet})
+        c.execute('UPDATE users SET revision=?,bet=? WHERE id=?',(rev+1,encoded,uid))
+        return {'revision':rev+1,'bet':bet,'gameRevision':game_rev}
 
 
 @app.put('/api/own')

@@ -388,7 +388,26 @@ class ConsolidatedLockCenter(unittest.TestCase):
         state=self.admin.get("/api/state").json()["state"]
         for key in ("reference","official","published","total"):
             self.assertEqual(state.get(key),original.get(key))
-        self.assertEqual(self.player.get("/api/own").json(),own)
+        response=self.player.get("/api/own")
+        self.assertEqual(response.status_code,200,response.text)
+        updated=response.json()
+        # Administrative catalog and game revision are dynamic metadata;
+        # every other field of the participant response remains invariant.
+        self.assertEqual(updated["revision"],own["revision"])
+        self.assertEqual(updated["state"]["draft"],own["state"]["draft"])
+        self.assertEqual(updated["state"]["bet"],own["state"]["bet"])
+        metadata={"knownMinistryKeys","gameRevision"}
+        def without_admin_metadata(payload):
+            return {**payload,"state":{k:v for k,v in payload["state"].items()
+                                       if k not in metadata}}
+        self.assertEqual(without_admin_metadata(updated),without_admin_metadata(own))
+        self.assertEqual(own["state"]["knownMinistryKeys"],sorted(map(m.norm,("Justiça","Saúde"))))
+        expected_keys=set(own["state"]["knownMinistryKeys"])|{
+            m.norm("Ministério Digital"),m.norm("Secretaria Digital"),m.norm("Departamento Digital")}
+        self.assertEqual(updated["state"]["knownMinistryKeys"],sorted(expected_keys))
+        self.assertNotIn(m.norm("Outra Secretaria"),updated["state"]["knownMinistryKeys"])
+        self.assertGreater(updated["state"]["gameRevision"],own["state"]["gameRevision"])
+        self.assertEqual(updated["state"]["gameRevision"],self.center()["revision"])
         self.assertTrue(any(e["action"]=="ministry_reference_create" for e in self.admin.get("/api/audit").json()))
 
     def test_ger104_creation_blocked_by_total_and_individual_locks(self):
@@ -682,6 +701,68 @@ class ConsolidatedLockCenter(unittest.TestCase):
                 "password":"test-password-participant"}).status_code,200)
             self.assertEqual(apuration(reopened)["apurationRevisionId"],revoked["apurationRevisionId"])
             self.assertEqual(apuration(reopened)["rows"][0]["rowId"],revoked["rows"][0]["rowId"])
+
+    def test_inf085_open_registration_preserves_conflicting_draft_and_locked_definitive(self):
+        import json
+        old=self.row("Justiça","Titular definitivo")
+        opened=self.row("Saúde","Titular anterior")
+        self.assertEqual(self.save([old,opened]).status_code,200)
+        # Synthetic divergence predates the definitive lock.
+        draft={"rows":[self.row("Justiça","Titular divergente"),self.row("Saúde","Titular novo")],"total":2,"extras":{}}
+        with m.connect() as c:
+            c.execute("UPDATE users SET draft=? WHERE nick='Participante'",(json.dumps(draft),))
+        current=self.admin.get("/api/state").json()
+        official={**old,"source":"Fonte sintética","structureConfirmed":True}
+        saved=self.admin.put("/api/state",json={"revision":current["revision"],"state":{**current["state"],"official":[official]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(self.admin.post("/api/publish",json={"revision":saved.json()["revision"],"index":0}).status_code,200)
+        before=self.player.get("/api/own").json()
+        payload={"revision":before["revision"],"gameRevision":before["state"]["gameRevision"],"confirm":True,"bet":{**draft,"total":99,"extras":{"0":9}}}
+        response=self.player.post("/api/own/register",json=payload)
+        self.assertEqual(response.status_code,200,response.text)
+        after=self.player.get("/api/own").json()
+        self.assertEqual(after["state"]["draft"],before["state"]["draft"])
+        self.assertEqual(after["state"]["bet"]["total"],before["state"]["bet"]["total"])
+        self.assertEqual(after["state"]["bet"]["extras"],before["state"]["bet"]["extras"])
+        self.assertEqual({r["n"]:r for r in after["state"]["bet"]["rows"]},{"Justiça":old,"Saúde":draft["rows"][1]})
+        self.assertEqual(self.player.post("/api/own/register",json=payload).status_code,409)
+        with TestClient(m.app) as reopened:
+            login=reopened.post("/api/login",json={"nick":"Participante","password":"test-password-participant"})
+            self.assertEqual(login.status_code,200,login.text)
+            self.assertEqual(reopened.get("/api/own").json(),after)
+
+    def test_inf085_unknown_name_rejection_preserves_draft_and_definitive(self):
+        import json
+        self.assertEqual(self.save([self.row("Justiça")]).status_code,200)
+        with m.connect() as c:
+            c.execute("UPDATE users SET draft=? WHERE nick='Participante'",(json.dumps({"rows":[self.row("Pasta desconhecida")],"total":2,"extras":{}}),))
+        before=self.player.get("/api/own").json()
+        self.assertNotIn(m.norm("Pasta desconhecida"),before["state"]["knownMinistryKeys"])
+        payload={"revision":before["revision"],"gameRevision":before["state"]["gameRevision"],"confirm":True,"bet":before["state"]["draft"]}
+        denied=self.player.post("/api/own/register",json=payload)
+        self.assertEqual(denied.status_code,409,denied.text)
+        self.assertIn("Pasta desconhecida",denied.json()["detail"])
+        self.assertEqual(self.player.get("/api/own").json(),before)
+        proposed=self.player.post("/api/ministry-proposals",json={"name":"Pasta desconhecida"})
+        self.assertEqual(proposed.status_code,200,proposed.text)
+        self.assertEqual(proposed.json()["status"],"pending")
+
+    def test_inf085_first_registration_respects_preexisting_locks(self):
+        current=self.admin.get("/api/state").json()
+        official={**self.row("Justiça"),"source":"Fonte sintética","structureConfirmed":True}
+        saved=self.admin.put("/api/state",json={"revision":current["revision"],"state":{**current["state"],"official":[official]}})
+        self.assertEqual(saved.status_code,200,saved.text)
+        self.assertEqual(self.admin.post("/api/publish",json={"revision":saved.json()["revision"],"index":0}).status_code,200)
+        before=self.player.get("/api/own").json()
+        self.assertIsNone(before["state"]["bet"])
+        payload={"revision":before["revision"],"gameRevision":before["state"]["gameRevision"],"confirm":True,
+                 "bet":{"rows":[self.row("Justiça"),self.row("Saúde")],"total":99,"extras":{"0":9}}}
+        response=self.player.post("/api/own/register",json=payload)
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertEqual(response.json()["bet"]["rows"],[self.row("Saúde")])
+        self.assertEqual(response.json()["bet"]["total"],40)
+        self.assertEqual(response.json()["bet"]["extras"],{})
+        self.assertIsNone(self.player.get("/api/own").json()["state"]["draft"])
 
     def test_revision_confirmation_and_permissions(self):
         self.assertIn(self.player.get("/api/lock-center").status_code,(401,403))
