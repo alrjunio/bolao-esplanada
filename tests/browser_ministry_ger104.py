@@ -162,7 +162,24 @@ class MinistryReferenceBrowser(unittest.TestCase):
                 after=isolated.admin.get("/api/state").json()["state"]
                 for key in ("reference","official","published","total","lockedPastas","temporaryLockedPastas","temporaryStructureLock","temporaryFullLock"):
                     self.assertEqual(after.get(key),before.get(key))
-                self.assertEqual(isolated.player.get("/api/own").json(),own)
+                response=isolated.player.get("/api/own")
+                self.assertEqual(response.status_code,200,response.text)
+                updated=response.json()
+                self.assertEqual(updated["revision"],own["revision"])
+                self.assertEqual(updated["state"]["draft"],own["state"]["draft"])
+                self.assertEqual(updated["state"]["bet"],own["state"]["bet"])
+                metadata={"knownMinistryKeys","gameRevision"}
+                def without_admin_metadata(payload):
+                    return {**payload,"state":{k:v for k,v in payload["state"].items()
+                                               if k not in metadata}}
+                self.assertEqual(without_admin_metadata(updated),without_admin_metadata(own))
+                initial_keys={fixture.m.norm(name) for name in names}
+                self.assertEqual(own["state"]["knownMinistryKeys"],sorted(initial_keys))
+                expected_keys=initial_keys|{fixture.m.norm("Ministério Digital"),"xyz","qzx"}
+                self.assertEqual(updated["state"]["knownMinistryKeys"],sorted(expected_keys))
+                self.assertGreater(updated["state"]["gameRevision"],own["state"]["gameRevision"])
+                self.assertEqual(updated["state"]["gameRevision"],isolated.admin.get("/api/state").json()["revision"])
+                self.assertEqual(updated["state"]["gameRevision"],isolated.center()["revision"])
             finally:
                 browser.close()
 
